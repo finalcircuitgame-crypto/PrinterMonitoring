@@ -304,7 +304,7 @@ function createServer(): McpServer {
       }
       return toolResult({
         passed: issues.length === 0,
-        physicalActionsEnabled: Boolean(snapshot?.motion?.armed),
+        motionArmed: Boolean(snapshot?.motion?.armed),
         ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
         issues,
         note: "This is a telemetry preflight only, not a hardware safety certification or authorization to move, home, probe, or heat.",

@@ -58,7 +58,7 @@ There is no authentication. Anyone who knows the Worker URL can use every tool, 
 
 Motion tools: `printer_motion_status`, `printer_home`, `printer_move`, `printer_probe_point`, `printer_probe_mesh`, `printer_stop`.
 
-Bridge-enforced safeguards: no SD print running, hotend target 0, not paused, homed within 9 minutes, coordinates inside limits, at most 50 mm per axis per move, Z never below 5 mm on moves, fixed feedrates, no extrusion. Any error, timeout, stop, print control, or printer restart clears the homed state.
+Bridge-enforced safeguards: no SD print running, hotend target 0, not paused, Z endstop reading open before homing, homed within 9 minutes, coordinates inside limits, at most 50 mm per axis per move, Z never below 5 mm on moves, fixed feedrates, no extrusion. Any error, timeout, stop, print control, or printer restart clears the homed state.
 
 Probing needs a probe such as a BLTouch or CR Touch. A stock Ender 3 has none. `printer_stop` only interrupts a move in progress if the firmware has `EMERGENCY_PARSER`; check `emergencyParser` in the motion status. Homing over an object on the bed can crash the nozzle into it, so check the bed yourself.
 

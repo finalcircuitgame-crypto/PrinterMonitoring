@@ -299,6 +299,8 @@ class PrinterBridge:
         self.step = None
         if check == "not_printing" and not self.step_ok:
             self.finish_job("rejected", "Could not confirm that no SD print is running.")
+        elif check == "z_open" and not self.step_ok:
+            self.finish_job("rejected", "Z endstop did not read open; raise Z by hand and check the switch and wiring.")
         elif check == "hotend_off" and self.state["temperatures"]["hotend"]["target"] != 0:
             self.finish_job("rejected", "Hotend has a target temperature; a print may be active or paused.")
         elif check == "probed" and not self.step_ok:
@@ -444,6 +446,13 @@ class PrinterBridge:
 
         endstop_match = ENDSTOP_RE.match(text)
         if endstop_match:
+            if (
+                self.step
+                and self.step.check == "z_open"
+                and endstop_match.group(1).lower() == "z_min"
+                and endstop_match.group(2).lower() == "open"
+            ):
+                self.step_ok = True
             with self.lock:
                 self.state["endstops"][endstop_match.group(1)] = endstop_match.group(2).upper()
 

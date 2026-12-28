@@ -65,6 +65,7 @@ def build_steps(
     if action == "home":
         _require_clear(params)
         return _guards() + [
+            Step("M119", check="z_open"),
             Step("G28 R10", 180.0, "homed"),
             Step("M84 S600"),
         ] + _lift(limits)
