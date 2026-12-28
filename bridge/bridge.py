@@ -197,7 +197,8 @@ class PrinterBridge:
             copied["connection"]["connected"] = self.serial_port is not None and self.serial_port.is_open
             copied["motion"] = {
                 "armed": self.motion_armed,
-                "homed": self.is_homed(),
+                "homed": True if self.is_homed() else (False if self.homed_at is not None else None),
+                "homingStatus": "verified" if self.is_homed() else ("verification_expired" if self.homed_at is not None else "unknown_after_connection"),
                 "busy": self.job is not None,
                 "probeDetected": self.probe_detected,
                 "emergencyParser": self.emergency_parser,
