@@ -58,6 +58,9 @@ Only one program can own a serial COM port at a time. Close Pronterface, Cura se
 - `printer_bed_mesh` — latest `M420 V` mesh and leveling state.
 - `printer_firmware_settings` — read-only firmware settings reported by `M503`.
 - `printer_recent_logs` — latest serial output and warnings.
+- `printer_pause` — pause an active print.
+- `printer_resume` — resume a paused print.
+- `printer_cancel` — cancel an active print (destructive).
 
 The printer is online only while the bridge has sent a snapshot within the last 20 seconds.
 
