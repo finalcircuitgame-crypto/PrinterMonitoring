@@ -24,6 +24,7 @@ interface Env {
 interface PrinterSnapshot {
   schemaVersion: number;
   receivedAt?: string;
+  lastSerialResponseAt?: string;
   bridgeStartedAt?: string;
   connection?: {
     connected?: boolean;
@@ -111,8 +112,20 @@ function snapshotAgeMs(snapshot: PrinterSnapshot | null): number | null {
 }
 
 function isOnline(snapshot: PrinterSnapshot | null): boolean {
-  const age = snapshotAgeMs(snapshot);
-  return Boolean(snapshot?.connection?.connected && age !== null && age < ONLINE_WINDOW_MS);
+  const heartbeatAge = snapshotAgeMs(snapshot);
+  const serialTimestamp = snapshot?.lastSerialResponseAt
+    ? Date.parse(snapshot.lastSerialResponseAt)
+    : Number.NaN;
+  const serialAge = Number.isFinite(serialTimestamp)
+    ? Math.max(0, Date.now() - serialTimestamp)
+    : null;
+  return Boolean(
+    snapshot?.connection?.connected &&
+    heartbeatAge !== null &&
+    heartbeatAge < ONLINE_WINDOW_MS &&
+    serialAge !== null &&
+    serialAge < ONLINE_WINDOW_MS
+  );
 }
 
 function toolResult(value: Record<string, unknown>) {
@@ -147,6 +160,10 @@ function createServer(): McpServer {
       const ageMs = snapshotAgeMs(snapshot);
       return toolResult({
         online: isOnline(snapshot),
+        serialResponsive: Boolean(
+          snapshot?.lastSerialResponseAt &&
+          Date.now() - Date.parse(snapshot.lastSerialResponseAt) < ONLINE_WINDOW_MS
+        ),
         ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
         snapshot: snapshot ?? null,
         note: snapshot
@@ -339,6 +356,10 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
       if (form.get("decision") !== "approve") {
         const denied = await oauth.denyConsent(request, handle);
         return new Response(null, { status: 302, headers: denied.headers });
+      }
+
+      if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET || !env.GITHUB_REDIRECT_URI) {
+        return text("GitHub OAuth is not configured yet. Set the GitHub OAuth App client ID, client secret, and callback URL.", 503);
       }
 
       const approved = await oauth.approveConsent(request, handle, {
@@ -544,7 +565,8 @@ const provider = new OAuthProvider<Env>({
   apiHandler: {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       const auth = (ctx as ExecutionContext & { auth?: { scope: string[] } }).auth;
-      if (!auth?.scope?.includes("mcp:read")) {
+      if (!auth) return new Response("Unauthorized", { status: 401 });
+      if (!auth.scope.includes("mcp:read")) {
         return insufficientScope(auth as never, ["mcp:read"]);
       }
       return mcpHandler(request, env, ctx);
