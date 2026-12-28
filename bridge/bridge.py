@@ -128,6 +128,7 @@ class PrinterBridge:
         self.last_m503_at = 0.0
         self.next_remote_poll_at = 0.0
         self.mesh_rows: list[list[float]] = []
+        self.mesh_capture_active = False
         self.motion_armed = motion_armed
         self.limits = limits or Limits()
         self.job: dict[str, Any] | None = None
@@ -381,7 +382,8 @@ class PrinterBridge:
             self.paused = False
             self.finish_job("failed", "Printer restarted.")
 
-        if "Cap:Z_PROBE:1" in text or re.search(r"\bM851\b.*\bZ", text):
+        # M851 only reports a stored Z offset; it does not prove a probe is installed.
+        if "Cap:Z_PROBE:1" in text:
             self.probe_detected = True
         if "Cap:EMERGENCY_PARSER:1" in text:
             self.emergency_parser = True
@@ -422,23 +424,37 @@ class PrinterBridge:
 
         if "Bilinear Leveling Grid:" in text:
             self.mesh_rows = []
+            self.mesh_capture_active = True
 
-        row_match = ROW_RE.match(text)
+        # Only parse the actual table printed after "Bilinear Leveling Grid:".
+        # G29 W settings lines elsewhere in M503 are not table rows.
+        row_match = ROW_RE.match(text) if self.mesh_capture_active else None
         if row_match:
             row_index = int(row_match.group(1))
             row_values = [float(row_match.group(i)) for i in range(2, 5)]
-            while len(self.mesh_rows) <= row_index:
-                self.mesh_rows.append([])
-            self.mesh_rows[row_index] = row_values
-            if len(self.mesh_rows) >= 3 and all(len(row) == 3 for row in self.mesh_rows[:3]):
+            if any(not (-2.5 <= value <= 2.5) for value in row_values):
+                self.mesh_rows = []
+                self.mesh_capture_active = False
                 with self.lock:
-                    self.state["bedMesh"] = {
-                        "type": "bilinear",
-                        "rows": [list(row) for row in self.mesh_rows[:3]],
-                        "capturedAt": utc_now(),
-                    }
+                    self.state["bedMesh"] = None
+                self.add_warning(
+                    "Rejected bilinear mesh: reported values exceed the plausible +/-2.5 mm range."
+                )
+            else:
+                while len(self.mesh_rows) <= row_index:
+                    self.mesh_rows.append([])
+                self.mesh_rows[row_index] = row_values
+                if len(self.mesh_rows) >= 3 and all(len(row) == 3 for row in self.mesh_rows[:3]):
+                    with self.lock:
+                        self.state["bedMesh"] = {
+                            "type": "bilinear",
+                            "rows": [list(row) for row in self.mesh_rows[:3]],
+                            "capturedAt": utc_now(),
+                        }
 
         leveling_match = re.search(r"Bed Leveling\s+(On|Off)", text, re.IGNORECASE)
+        if leveling_match:
+            self.mesh_capture_active = False
         if leveling_match:
             self.update_state(levelingEnabled=leveling_match.group(1).lower() == "on")
             with self.lock:
