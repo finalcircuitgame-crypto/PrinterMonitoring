@@ -329,7 +329,11 @@ const appHandler: ExportedHandler<Env> = {
       return mcpHandler(request, env, ctx);
     }
 
-    if (url.pathname === "/bridge/command") {\n      return handleBridgeCommand(request, env);\n    }\n\n    if (url.pathname === "/bridge/snapshot") {
+    if (url.pathname === "/bridge/command") {
+      return handleBridgeCommand(request, env);
+    }
+
+    if (url.pathname === "/bridge/snapshot") {
       return handleBridgeSnapshot(request, env);
     }
 
