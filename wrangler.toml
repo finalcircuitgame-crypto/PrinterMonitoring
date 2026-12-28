@@ -5,7 +5,6 @@ compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 workers_dev = true
 
 [vars]
-# Replace YOUR-SUBDOMAIN with your Cloudflare Workers subdomain.
 ISSUER = "https://printermonitoring.finalcircuit-game.workers.dev"
 MCP_RESOURCE = "https://printermonitoring.finalcircuit-game.workers.dev/mcp"
 GITHUB_REDIRECT_URI = "https://printermonitoring.finalcircuit-game.workers.dev/callback"
@@ -14,4 +13,4 @@ GITHUB_OWNER_LOGIN = "finalcircuitgame-crypto"
 
 [[kv_namespaces]]
 binding = "OAUTH_KV"
-id = "REPLACE_WITH_OAUTH_KV_NAMESPACE_ID"
+id = "10c2ddb852a441ab8ac547e8a5278778"
