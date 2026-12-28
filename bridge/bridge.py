@@ -453,7 +453,8 @@ def main() -> int:
     print("\nBefore continuing:")
     print("  - Close Pronterface and any other program using this COM port.")
     print("  - Keep the printer supervised while powered.")
-    print("  - Remote controls are limited to pause, resume, and cancel print jobs.")\n    print("  - No remote motion, homing, probing, or heater commands are accepted.")
+    print("  - Remote controls are limited to pause, resume, and cancel print jobs.")
+    print("  - No remote motion, homing, probing, or heater commands are accepted.")
     confirm = input("\nOpen this serial connection? Type YES: ").strip()
     if confirm != "YES":
         print("Cancelled.")
