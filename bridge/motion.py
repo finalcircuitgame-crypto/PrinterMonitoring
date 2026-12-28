@@ -64,8 +64,17 @@ def build_steps(
 ) -> list[Step]:
     if action == "home":
         _require_clear(params)
-        return _guards() + [
-            Step("M119", check="z_open"),
+        sensor = [Step("M119", check="z_open")]
+        if probe_detected:
+            sensor = [
+                Step("M280 P0 S160"),
+                Step("M280 P0 S10"),
+                Step("G4 P700"),
+                *sensor,
+                Step("M280 P0 S90"),
+                Step("G4 P700"),
+            ]
+        return _guards() + sensor + [
             Step("G28 R10", 180.0, "homed"),
             Step("M84 S600"),
         ] + _lift(limits)

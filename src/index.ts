@@ -152,7 +152,10 @@ function toolResult(value: Record<string, unknown>) {
   };
 }
 
-function preflightIssues(snapshot: PrinterSnapshot | null): string[] {
+function preflightIssues(snapshot: PrinterSnapshot | null, action?: string): string[] {
+  const probeChecksZ = Boolean(snapshot?.motion?.probeDetected) &&
+    (action === "home" || snapshot?.motion?.homingStatus === "verified");
+  const meshRequired = action !== "home" && action !== "probe_point" && action !== "probe_mesh";
   const issues: string[] = [];
   if (!snapshot || !isOnline(snapshot)) issues.push("Printer bridge is offline or telemetry is stale.");
   if (!snapshot?.position || !["x", "y", "z"].every((axis) =>
@@ -162,12 +165,13 @@ function preflightIssues(snapshot: PrinterSnapshot | null): string[] {
   const endstops = snapshot?.endstops ?? {};
   if (!Object.keys(endstops).length) issues.push("No endstop telemetry is available.");
   for (const [name, state] of Object.entries(endstops)) {
-    if (String(state).toUpperCase() === "TRIGGERED") {
+    if (String(state).toUpperCase() === "TRIGGERED" && !(name === "z_min" && probeChecksZ)) {
       issues.push(`Endstop ${name} reports TRIGGERED; physical state needs inspection.`);
     }
   }
   const mesh = snapshot?.bedMesh?.rows;
-  if (!mesh?.length || !mesh.some((row) => row.length > 0)) {
+  if (!meshRequired) {
+  } else if (!mesh?.length || !mesh.some((row) => row.length > 0)) {
     issues.push("No usable bed mesh is available.");
   } else {
     const values = mesh.flat();
@@ -382,7 +386,7 @@ function registerMotionTools(server: McpServer): void {
   const queueMotion = async (action: string, params: Record<string, unknown>) => {
     const snapshot = await readSnapshot(runtimeEnv);
     if (!isOnline(snapshot)) return toolResult({ accepted: false, error: "Printer bridge is offline." });
-    const issues = preflightIssues(snapshot);
+    const issues = preflightIssues(snapshot, action);
     if (issues.length) return toolResult({ accepted: false, error: "Preflight failed; no motion command was queued.", issues });
     if (!snapshot?.motion?.armed) return toolResult({ accepted: false, error: "Motion is not armed on the bridge." });
     if (snapshot.motion.homingStatus !== "verified" && action !== "home") return toolResult({ accepted: false, error: "Homing is not verified; only a separately reviewed homing workflow could proceed." });
