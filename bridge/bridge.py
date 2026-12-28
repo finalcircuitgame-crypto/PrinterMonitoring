@@ -142,6 +142,11 @@ class PrinterBridge:
         self.emergency_parser = False
         self.last_job: dict[str, Any] | None = None
         self.last_probe: dict[str, Any] | None = None
+        self.probe_diagnostics: dict[str, Any] = {
+            "lastResponseAt": None,
+            "lastResponse": None,
+            "responseCount": 0,
+        }
         self.state: dict[str, Any] = {
             "schemaVersion": 1,
             "bridgeStartedAt": utc_now(),
@@ -206,6 +211,7 @@ class PrinterBridge:
                 "limits": vars(self.limits).copy(),
                 "lastJob": self.last_job,
                 "lastProbe": self.last_probe,
+                "probeDiagnostics": dict(self.probe_diagnostics),
             }
         return copied
 
@@ -376,6 +382,17 @@ class PrinterBridge:
         self.add_log(text)
         self.update_state(lastSerialResponseAt=utc_now())
         lowered = text.lower()
+
+        # Diagnostic-only BLTouch/probe response capture. This deliberately
+        # does not send commands, add delays, or change the motion sequence.
+        if any(token in lowered for token in ("bltouch", "z_probe", "z-probe", "probe", "deploy", "stow")):
+            self.probe_diagnostics = {
+                "lastResponseAt": utc_now(),
+                "lastResponse": text[:300],
+                "responseCount": int(self.probe_diagnostics.get("responseCount", 0)) + 1,
+            }
+            self.update_state(probeDiagnostics=dict(self.probe_diagnostics))
+            self.add_log(f"Probe diagnostic response captured: {text[:200]}")
 
         if lowered == "start":
             self.homed_at = None
