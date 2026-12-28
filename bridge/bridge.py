@@ -354,6 +354,7 @@ class PrinterBridge:
                     headers={
                         "content-type": "application/json",
                         "authorization": "Bearer " + self.token,
+                        "user-agent": "CircuitPrint-Bridge/0.2.0 (read-only printer telemetry)",
                     },
                     method="POST",
                 )
