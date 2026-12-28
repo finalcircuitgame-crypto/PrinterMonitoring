@@ -1,6 +1,6 @@
 # CircuitPrint Bridge
 
-A Cloudflare Worker MCP server and Windows USB serial bridge for read-only monitoring of a Marlin 3D printer (starting with the original Ender 3).
+A Cloudflare Worker MCP server and Windows USB serial bridge for monitoring a Marlin 3D printer and issuing guarded print controls (starting with the original Ender 3).
 
 ## Architecture
 
@@ -63,9 +63,9 @@ The printer is online only while the bridge has sent a snapshot within the last 
 
 ## Safety and limitations
 
-- The bridge has a hard-coded allowlist: `M115`, `M503`, `M105`, `M114`, `M119`, and `M420 V`.
-- It never sends `G28`, `G29`, `G1`, heater commands, EEPROM writes, or arbitrary G-code.
-- The cloud API has no remote G-code execution tool. It only receives telemetry.
+- The bridge has a hard-coded allowlist: status queries (`M115`, `M503`, `M105`, `M114`, `M119`, `M420 V`) plus print controls (`M25` pause, `M24` resume, `M524` cancel).
+- It never sends `G28`, `G29`, `G1`, heater commands, EEPROM writes, or arbitrary G-code. The cloud command slot accepts one short-lived queued action at a time and expires after 30 seconds.
+- The cloud API does not accept arbitrary G-code. It exposes only pause, resume, and cancel print controls.
 - Keep the printer supervised while powered. This project is a monitor, not a printer safety controller.
 - Never commit `.env` or other local configuration files.
 
