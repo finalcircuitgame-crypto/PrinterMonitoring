@@ -99,12 +99,11 @@ def choose_port(requested: str | None) -> tuple[str, str]:
 
 
 class PrinterBridge:
-    def __init__(self, port: str, description: str, baud: int, worker_url: str, token: str):
+    def __init__(self, port: str, description: str, baud: int, worker_url: str):
         self.port = port
         self.description = description
         self.baud = baud
         self.worker_url = worker_url.rstrip("/")
-        self.token = token
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.serial_port: serial.Serial | None = None
@@ -353,7 +352,6 @@ class PrinterBridge:
                     data=body,
                     headers={
                         "content-type": "application/json",
-                        "authorization": "Bearer " + self.token,
                         "user-agent": "CircuitPrint-Bridge/0.2.0 (read-only printer telemetry)",
                     },
                     method="POST",
@@ -369,14 +367,8 @@ class PrinterBridge:
                 except Exception:
                     detail = ""
                 detail = re.sub(r"\\s+", " ", detail)[:500]
-                if exc.code == 401:
-                    hint = "The Worker rejected the Bearer token; compare the local .env token with the Cloudflare BRIDGE_TOKEN secret."
-                elif exc.code == 403:
-                    hint = "HTTP 403 is not the Worker’s expected token error (it returns 401); check the response detail for Cloudflare Access/WAF or another edge rule."
-                else:
-                    hint = "Check the Worker response detail below."
                 suffix = f" Response: {detail}" if detail else ""
-                self.add_warning(f"Cloud rejected bridge snapshot (HTTP {exc.code}). {hint}{suffix}")
+                self.add_warning(f"Cloud rejected bridge snapshot (HTTP {exc.code}).{suffix}")
             except Exception as exc:
                 self.add_warning(f"Cloud heartbeat failed: {exc}")
             self.stop_event.wait(HEARTBEAT_SECONDS)
@@ -407,14 +399,9 @@ def main() -> int:
     args = parser.parse_args()
 
     worker_url = os.getenv("WORKER_URL", "").strip()
-    token = os.getenv("BRIDGE_TOKEN", "").strip()
     if not worker_url.startswith("https://"):
         print("Set WORKER_URL in the repository-root .env file to your HTTPS Cloudflare Worker URL.", file=sys.stderr)
         return 2
-    if not token:
-        print("Set BRIDGE_TOKEN in the repository-root .env file.", file=sys.stderr)
-        return 2
-
     try:
         port, description = choose_port(args.port)
     except (RuntimeError, KeyboardInterrupt) as exc:
@@ -430,7 +417,7 @@ def main() -> int:
         print("Cancelled.")
         return 0
 
-    bridge = PrinterBridge(port, description, args.baud, worker_url, token)
+    bridge = PrinterBridge(port, description, args.baud, worker_url)
     signal.signal(signal.SIGINT, lambda *_: bridge.stop_event.set())
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: bridge.stop_event.set())
