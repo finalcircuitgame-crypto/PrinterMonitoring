@@ -42,7 +42,8 @@ interface PrinterSnapshot {
   warnings?: string[];
   motion?: {
     armed?: boolean;
-    homed?: boolean;
+    homed?: boolean | null;
+    homingStatus?: "verified" | "verification_expired" | "unknown_after_connection";
     busy?: boolean;
     probeDetected?: boolean;
     emergencyParser?: boolean;
