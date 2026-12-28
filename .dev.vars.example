@@ -1,4 +1,4 @@
 # Copy this file to .dev.vars for local Wrangler development.
-# Use throwaway local values. Do not reuse production secrets here.
-BRIDGE_TOKEN=local-bridge-token-change-me
-MCP_ACCESS_TOKEN=local-mcp-token-change-me
+# Use throwaway local values. Never commit secrets.
+BRIDGE_TOKEN=replace-with-a-long-random-bridge-token
+GITHUB_CLIENT_SECRET=replace-with-your-github-oauth-client-secret
