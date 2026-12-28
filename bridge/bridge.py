@@ -212,7 +212,7 @@ class PrinterBridge:
             return False
 
         try:
-            self.serial_port.write((command + "\\n").encode("ascii"))
+            self.serial_port.write((command + "\n").encode("ascii"))
             self.serial_port.flush()
             self.pending_command = command
             self.pending_since = time.monotonic()
