@@ -202,6 +202,7 @@ class PrinterBridge:
             return
 
         self.add_log(text)
+        self.update_state(lastSerialResponseAt=utc_now())
 
         if text.startswith("FIRMWARE_NAME:"):
             name = text.split("FIRMWARE_NAME:", 1)[1].strip()
