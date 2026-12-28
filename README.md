@@ -58,6 +58,7 @@ Only one program can own a serial COM port at a time. Close Pronterface, Cura se
 - `printer_bed_mesh` — latest `M420 V` mesh and leveling state.
 - `printer_firmware_settings` — read-only firmware settings reported by `M503`.
 - `printer_recent_logs` — latest serial output and warnings.
+- `printer_preflight` — read-only telemetry checks for stale data, endstop anomalies, bed mesh quality, position, and temperature readings.
 - `printer_pause` — pause an active print.
 - `printer_resume` — resume a paused print.
 - `printer_cancel` — cancel an active print (destructive).
@@ -68,7 +69,7 @@ The printer is online only while the bridge has sent a snapshot within the last 
 
 - The bridge has a hard-coded allowlist: status queries (`M115`, `M503`, `M105`, `M114`, `M119`, `M420 V`) plus print controls (`M25` pause, `M24` resume, `M524` cancel).
 - It never sends `G28`, `G29`, `G1`, heater commands, EEPROM writes, or arbitrary G-code. The cloud command slot accepts one short-lived queued action at a time and expires after 30 seconds.
-- The cloud API does not accept arbitrary G-code. It exposes only pause, resume, and cancel print controls.
+- The cloud API does not accept arbitrary G-code. It exposes only pause, resume, and cancel print controls. `printer_preflight` reports telemetry problems but is not a hardware safety certification.
 - Keep the printer supervised while powered. This project is a monitor, not a printer safety controller.
 - Never commit `.env` or other local configuration files.
 
