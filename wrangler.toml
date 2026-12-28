@@ -1,8 +1,20 @@
 name = "printer-monitoring"
 main = "src/index.ts"
 compatibility_date = "2026-12-27"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 workers_dev = true
+
+[vars]
+# Replace YOUR-SUBDOMAIN with your Cloudflare Workers subdomain.
+ISSUER = "https://printer-monitoring.YOUR-SUBDOMAIN.workers.dev"
+MCP_RESOURCE = "https://printer-monitoring.YOUR-SUBDOMAIN.workers.dev/mcp"
+GITHUB_REDIRECT_URI = "https://printer-monitoring.YOUR-SUBDOMAIN.workers.dev/callback"
+GITHUB_OWNER_LOGIN = "finalcircuitgame-crypto"
 
 [[kv_namespaces]]
 binding = "PRINTER_STATUS"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "REPLACE_WITH_PRINTER_STATUS_KV_NAMESPACE_ID"
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "REPLACE_WITH_OAUTH_KV_NAMESPACE_ID"
