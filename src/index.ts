@@ -199,7 +199,70 @@ function createServer(): McpServer {
     },
   );
 
+
+  const registerPrintControl = (
+    name: string,
+    description: string,
+    command: "M25" | "M24" | "M524",
+  ) => {
+    server.registerTool(
+      name,
+      {
+        description,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: command === "M524",
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async () => {
+        const snapshot = await readSnapshot(runtimeEnv);
+        if (!isOnline(snapshot)) {
+          return toolResult({ accepted: false, error: "Printer bridge is offline; no command was queued." });
+        }
+        const existing = await runtimeEnv.APP_KV.get("printer:command", "json") as
+          { id?: string; command?: string } | null;
+        if (existing) {
+          return toolResult({ accepted: false, error: "Another printer action is already waiting for the bridge.", pending: existing.command ?? "unknown" });
+        }
+        const action = { id: crypto.randomUUID(), command, queuedAt: new Date().toISOString() };
+        await runtimeEnv.APP_KV.put("printer:command", JSON.stringify(action), { expirationTtl: 30 });
+        return toolResult({ accepted: true, command, message: "Action queued for the connected Windows bridge. Check printer_recent_logs for the printer response." });
+      },
+    );
+  };
+
+  registerPrintControl(
+    "printer_pause",
+    "Pause the active print job using Marlin M25. Only queues a pause action; it does not move axes or change temperatures.",
+    "M25",
+  );
+  registerPrintControl(
+    "printer_resume",
+    "Resume a paused print job using Marlin M24. Only queues a resume action; it does not move axes or change temperatures.",
+    "M24",
+  );
+  registerPrintControl(
+    "printer_cancel",
+    "Cancel the active print job using Marlin M524. This is destructive and cannot be undone; use only when the user explicitly asks to cancel the print.",
+    "M524",
+  );
+
   return server;
+}
+
+
+async function handleBridgeCommand(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+  const command = await env.APP_KV.get("printer:command", "json") as
+    { id?: string; command?: string; queuedAt?: string } | null;
+  if (!command) return json({ command: null });
+  await env.APP_KV.delete("printer:command");
+  if (!["M25", "M24", "M524"].includes(command.command ?? "")) {
+    return json({ command: null, error: "Blocked unsupported command" }, 400);
+  }
+  return json(command);
 }
 
 async function handleBridgeSnapshot(request: Request, env: Env): Promise<Response> {
@@ -266,7 +329,7 @@ const appHandler: ExportedHandler<Env> = {
       return mcpHandler(request, env, ctx);
     }
 
-    if (url.pathname === "/bridge/snapshot") {
+    if (url.pathname === "/bridge/command") {\n      return handleBridgeCommand(request, env);\n    }\n\n    if (url.pathname === "/bridge/snapshot") {
       return handleBridgeSnapshot(request, env);
     }
 
