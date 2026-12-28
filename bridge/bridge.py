@@ -29,6 +29,8 @@ SERIAL_TIMEOUT_SECONDS = 0.15
 COMMAND_TIMEOUT_SECONDS = 5.0
 POLL_DELAY_SECONDS = 0.35
 HEARTBEAT_SECONDS = 2.0
+REMOTE_COMMAND_POLL_SECONDS = 0.5
+REMOTE_COMMANDS = {"M25", "M24", "M524"}
 M503_REFRESH_SECONDS = 300.0
 MAX_LOG_LINES = 100
 
@@ -113,6 +115,7 @@ class PrinterBridge:
         self.poll_index = 0
         self.startup_queue = deque(STARTUP_COMMANDS)
         self.last_m503_at = 0.0
+        self.next_remote_poll_at = 0.0
         self.mesh_rows: list[list[float]] = []
         self.state: dict[str, Any] = {
             "schemaVersion": 1,
@@ -181,6 +184,44 @@ class PrinterBridge:
         self.pending_since = time.monotonic()
         self.update_state(lastQuery=command)
         print(f"\n> {command}")
+
+
+    def poll_remote_command(self) -> bool:
+        """Fetch and execute one fixed, non-motion print-control action."""
+        now = time.monotonic()
+        if now < self.next_remote_poll_at or self.pending_command:
+            return False
+        self.next_remote_poll_at = now + REMOTE_COMMAND_POLL_SECONDS
+        if not self.serial_port or not self.serial_port.is_open:
+            return False
+
+        request = urllib.request.Request(
+            self.worker_url + "/bridge/command",
+            headers={"user-agent": "CircuitPrint-Bridge/0.3.0 (guarded print controls)"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=1.5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except Exception as exc:
+            self.add_warning(f"Remote command check failed: {exc}")
+            return False
+
+        command = payload.get("command")
+        if command not in REMOTE_COMMANDS:
+            return False
+
+        try:
+            self.serial_port.write((command + "\\n").encode("ascii"))
+            self.serial_port.flush()
+            self.pending_command = command
+            self.pending_since = time.monotonic()
+            self.update_state(lastQuery=command)
+            self.add_log(f"Remote print-control command sent: {command}")
+            return True
+        except (serial.SerialException, OSError) as exc:
+            self.add_warning(f"Could not send remote print-control command {command}: {exc}")
+            return False
 
     def choose_next_command(self) -> str:
         if self.startup_queue:
@@ -296,7 +337,7 @@ class PrinterBridge:
             "deviceDescription": self.description,
         })
         self.add_log(f"Serial connected: {self.port} ({self.description}) at {self.baud} baud.")
-        self.add_log("Read-only monitoring enabled. No motion or heater commands are available.")
+        self.add_log("Monitoring plus guarded print controls enabled. Remote actions are limited to pause, resume, and cancel; no motion or heater commands are available.")
 
     def close_serial(self) -> None:
         if self.serial_port:
@@ -393,7 +434,7 @@ class PrinterBridge:
 
 def main() -> int:
     load_dotenv()
-    parser = argparse.ArgumentParser(description="Read-only USB serial bridge for Marlin printers.")
+    parser = argparse.ArgumentParser(description="USB serial bridge for Marlin printers with guarded print controls.")
     parser.add_argument("--port", default=os.getenv("PRINTER_PORT"), help="Printer COM port, e.g. COM8")
     parser.add_argument("--baud", type=int, default=int(os.getenv("PRINTER_BAUD", str(SERIAL_BAUD_DEFAULT))))
     args = parser.parse_args()
@@ -411,7 +452,7 @@ def main() -> int:
     print("\nBefore continuing:")
     print("  - Close Pronterface and any other program using this COM port.")
     print("  - Keep the printer supervised while powered.")
-    print("  - This bridge only reads status; it cannot move or heat the printer.")
+    print("  - Remote controls are limited to pause, resume, and cancel print jobs.")\n    print("  - No remote motion, homing, probing, or heater commands are accepted.")
     confirm = input("\nOpen this serial connection? Type YES: ").strip()
     if confirm != "YES":
         print("Cancelled.")
