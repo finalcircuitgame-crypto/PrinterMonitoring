@@ -57,6 +57,7 @@ interface PrinterSnapshot {
 const SNAPSHOT_KEY = "latest";
 const ONLINE_WINDOW_MS = 20_000;
 const SUPPORTED_SCOPES = ["mcp:read", "offline_access"];
+const runtimeEnv = bindings as unknown as Env;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data, null, 2), {
@@ -140,10 +141,8 @@ function createServer(): McpServer {
         "Use this to inspect the current USB bridge state, Marlin firmware identity, hotend and bed temperatures, current position, and last telemetry time. Read-only; it does not send commands to the printer.",
       annotations: readOnly,
     },
-    async (_args, extra) => {
-      const env = extra?.requestInfo?.env as Env | undefined;
-      if (!env) return toolResult({ error: "Worker environment unavailable." });
-      const snapshot = await readSnapshot(env);
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
       const ageMs = snapshotAgeMs(snapshot);
       return toolResult({
         online: isOnline(snapshot),
@@ -163,10 +162,8 @@ function createServer(): McpServer {
         "Use this to inspect the latest Marlin endstop states such as x_min, y_min, and z_min. Reads cached bridge telemetry; it does not deploy the probe or move the printer.",
       annotations: readOnly,
     },
-    async (_args, extra) => {
-      const env = extra?.requestInfo?.env as Env | undefined;
-      if (!env) return toolResult({ error: "Worker environment unavailable." });
-      const snapshot = await readSnapshot(env);
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
       return toolResult({
         online: isOnline(snapshot),
         receivedAt: snapshot?.receivedAt ?? null,
@@ -183,10 +180,8 @@ function createServer(): McpServer {
         "Use this to inspect the most recently reported Marlin bed-leveling mesh and leveling-enabled state. Reads cached data only; it never runs G29 or changes leveling.",
       annotations: readOnly,
     },
-    async (_args, extra) => {
-      const env = extra?.requestInfo?.env as Env | undefined;
-      if (!env) return toolResult({ error: "Worker environment unavailable." });
-      const snapshot = await readSnapshot(env);
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
       return toolResult({
         online: isOnline(snapshot),
         receivedAt: snapshot?.receivedAt ?? null,
@@ -203,10 +198,8 @@ function createServer(): McpServer {
         "Use this to inspect firmware identity and settings captured from the read-only M503 report. It does not change EEPROM settings.",
       annotations: readOnly,
     },
-    async (_args, extra) => {
-      const env = extra?.requestInfo?.env as Env | undefined;
-      if (!env) return toolResult({ error: "Worker environment unavailable." });
-      const snapshot = await readSnapshot(env);
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
       return toolResult({
         online: isOnline(snapshot),
         receivedAt: snapshot?.receivedAt ?? null,
@@ -222,10 +215,8 @@ function createServer(): McpServer {
         "Use this to inspect the latest serial lines and warnings captured by the Windows bridge. Returns up to 100 log lines. Read-only.",
       annotations: readOnly,
     },
-    async (_args, extra) => {
-      const env = extra?.requestInfo?.env as Env | undefined;
-      if (!env) return toolResult({ error: "Worker environment unavailable." });
-      const snapshot = await readSnapshot(env);
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
       return toolResult({
         online: isOnline(snapshot),
         receivedAt: snapshot?.receivedAt ?? null,
