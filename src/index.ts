@@ -4,7 +4,6 @@ import { env as bindings } from "cloudflare:workers";
 
 interface Env {
   APP_KV: KVNamespace;
-  BRIDGE_TOKEN: string;
 }
 
 interface PrinterSnapshot {
@@ -54,22 +53,6 @@ function json(data: unknown, status = 200): Response {
       "cache-control": "no-store",
     },
   });
-}
-
-function safeEqual(left: string, right: string): boolean {
-  if (!left || !right || left.length !== right.length) return false;
-  let difference = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
-  }
-  return difference === 0;
-}
-
-function hasBearer(request: Request, token: string): boolean {
-  if (!token) return false;
-  const header = request.headers.get("authorization") ?? "";
-  const prefix = "Bearer ";
-  return header.startsWith(prefix) && safeEqual(header.slice(prefix.length), token);
 }
 
 async function readSnapshot(env: Env): Promise<PrinterSnapshot | null> {
@@ -221,10 +204,6 @@ function createServer(): McpServer {
 
 async function handleBridgeSnapshot(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (!hasBearer(request, env.BRIDGE_TOKEN)) {
-    return json({ error: "Unauthorized bridge" }, 401);
-  }
-
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
   if (declaredLength > 65_536) return json({ error: "Snapshot is too large" }, 413);
 
@@ -243,6 +222,15 @@ async function handleBridgeSnapshot(request: Request, env: Env): Promise<Respons
     (parsed as Record<string, unknown>).schemaVersion !== 1
   ) {
     return json({ error: "Unsupported snapshot schema" }, 400);
+  }
+
+  const candidate = parsed as Record<string, unknown>;
+  if (
+    typeof candidate.connection !== "object" ||
+    candidate.connection === null ||
+    typeof (candidate.connection as Record<string, unknown>).connected !== "boolean"
+  ) {
+    return json({ error: "Snapshot is missing connection status" }, 400);
   }
 
   const snapshot = parsed as PrinterSnapshot;
