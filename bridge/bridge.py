@@ -18,6 +18,8 @@ from typing import Any
 import serial
 from serial.tools import list_ports
 
+from motion import HOMED_TTL_SECONDS, Limits, MotionError, Step, build_steps
+
 ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = ROOT / ".env"
 
@@ -40,6 +42,7 @@ ROW_RE = re.compile(
 TEMP_RE = re.compile(r"\bT:([-+]?\d+(?:\.\d+)?)\s*(?:/\s*([-+]?\d+(?:\.\d+)?))?")
 BED_TEMP_RE = re.compile(r"\bB:([-+]?\d+(?:\.\d+)?)\s*(?:/\s*([-+]?\d+(?:\.\d+)?))?")
 POSITION_RE = re.compile(r"\b([XYZE]):\s*([-+]?\d+(?:\.\d+)?)", re.IGNORECASE)
+PROBE_RE = re.compile(r"Bed\s+X:\s*([-+]?\d+(?:\.\d+)?)\s+Y:\s*([-+]?\d+(?:\.\d+)?)\s+Z:\s*([-+]?\d+(?:\.\d+)?)")
 ENDSTOP_RE = re.compile(r"^\s*([a-zA-Z0-9_]+):\s*(TRIGGERED|open)\s*$", re.IGNORECASE)
 
 
@@ -101,7 +104,16 @@ def choose_port(requested: str | None) -> tuple[str, str]:
 
 
 class PrinterBridge:
-    def __init__(self, port: str, description: str, baud: int, worker_url: str):
+    def __init__(
+        self,
+        port: str,
+        description: str,
+        baud: int,
+        worker_url: str,
+        token: str = "",
+        motion_armed: bool = False,
+        limits: Limits | None = None,
+    ):
         self.port = port
         self.description = description
         self.baud = baud
@@ -117,6 +129,20 @@ class PrinterBridge:
         self.last_m503_at = 0.0
         self.next_remote_poll_at = 0.0
         self.mesh_rows: list[list[float]] = []
+        self.token = token
+        self.motion_armed = motion_armed
+        self.limits = limits or Limits()
+        self.job: dict[str, Any] | None = None
+        self.steps: deque[Step] = deque()
+        self.step: Step | None = None
+        self.step_ok = False
+        self.step_deadline = 0.0
+        self.homed_at: float | None = None
+        self.paused = False
+        self.probe_detected = False
+        self.emergency_parser = False
+        self.last_job: dict[str, Any] | None = None
+        self.last_probe: dict[str, Any] | None = None
         self.state: dict[str, Any] = {
             "schemaVersion": 1,
             "bridgeStartedAt": utc_now(),
@@ -171,6 +197,16 @@ class PrinterBridge:
             copied["logs"] = list(self.logs)
             copied["warnings"] = list(self.warnings)
             copied["connection"]["connected"] = self.serial_port is not None and self.serial_port.is_open
+            copied["motion"] = {
+                "armed": self.motion_armed,
+                "homed": self.is_homed(),
+                "busy": self.job is not None,
+                "probeDetected": self.probe_detected,
+                "emergencyParser": self.emergency_parser,
+                "limits": vars(self.limits).copy(),
+                "lastJob": self.last_job,
+                "lastProbe": self.last_probe,
+            }
         return copied
 
     def send_status_command(self, command: str) -> None:
@@ -186,18 +222,110 @@ class PrinterBridge:
         print(f"\n> {command}")
 
 
+    def headers(self, agent: str) -> dict[str, str]:
+        headers = {"user-agent": agent}
+        if self.token:
+            headers["authorization"] = f"Bearer {self.token}"
+        return headers
+
+    def is_homed(self) -> bool:
+        return self.homed_at is not None and time.monotonic() - self.homed_at < HOMED_TTL_SECONDS
+
+    def write_line(self, command: str) -> None:
+        self.serial_port.write((command + "\n").encode("ascii"))
+        self.serial_port.flush()
+
+    def finish_job(self, status: str, detail: str = "") -> None:
+        if not self.job:
+            return
+        self.last_job = {**self.job, "status": status, "detail": detail, "finishedAt": utc_now()}
+        if status != "done":
+            self.homed_at = None
+        elif self.homed_at is not None:
+            self.homed_at = time.monotonic()
+        self.job = None
+        self.step = None
+        self.steps.clear()
+        self.next_command_at = time.monotonic() + POLL_DELAY_SECONDS
+        self.add_log(f"Motion job {self.last_job['action']} {status}. {detail}".strip())
+
+    def emergency_stop(self) -> None:
+        if not self.job:
+            self.add_log("Remote stop ignored: no motion job is running.")
+            return
+        self.write_line("M410")
+        self.homed_at = None
+        self.finish_job("stopped", "Stopped remotely; home again before moving.")
+        self.add_log("Remote stop sent: M410")
+
+    def start_job(self, payload: dict[str, Any]) -> None:
+        job = {"id": payload.get("id"), "action": str(payload.get("action"))}
+        params = payload.get("params")
+        try:
+            if not self.motion_armed:
+                raise MotionError("Motion is not armed on the bridge")
+            if self.job:
+                raise MotionError("Another motion job is running")
+            if self.paused:
+                raise MotionError("A print is paused")
+            if not self.is_homed():
+                self.homed_at = None
+            with self.lock:
+                position = dict(self.state["position"])
+            steps = build_steps(
+                job["action"],
+                params if isinstance(params, dict) else {},
+                self.limits,
+                self.homed_at is not None,
+                position,
+                self.probe_detected,
+            )
+        except MotionError as exc:
+            self.last_job = {**job, "status": "rejected", "detail": str(exc), "finishedAt": utc_now()}
+            self.add_warning(f"Motion rejected: {exc}")
+            return
+        self.job = job
+        self.steps = deque(steps)
+        self.step = None
+        self.add_log(f"Motion job started: {job['action']}")
+
+    def send_next_step(self) -> None:
+        if not self.steps:
+            self.finish_job("done")
+            return
+        self.step = self.steps.popleft()
+        self.step_ok = False
+        self.step_deadline = time.monotonic() + self.step.timeout
+        self.write_line(self.step.command)
+        self.pending_command = self.step.command
+        self.pending_since = time.monotonic()
+        self.update_state(lastQuery=self.step.command)
+        print(f"\n> {self.step.command}")
+
+    def complete_step(self) -> None:
+        check = self.step.check
+        self.step = None
+        if check == "not_printing" and not self.step_ok:
+            self.finish_job("rejected", "Could not confirm that no SD print is running.")
+        elif check == "hotend_off" and self.state["temperatures"]["hotend"]["target"] != 0:
+            self.finish_job("rejected", "Hotend has a target temperature; a print may be active or paused.")
+        elif check == "probed" and not self.step_ok:
+            self.finish_job("failed", "No probe result was reported.")
+        elif check == "homed":
+            self.homed_at = time.monotonic()
+
     def poll_remote_command(self) -> bool:
-        """Fetch and execute one fixed, non-motion print-control action."""
         now = time.monotonic()
-        if now < self.next_remote_poll_at or self.pending_command:
+        if now < self.next_remote_poll_at or (self.pending_command and not self.job):
             return False
         self.next_remote_poll_at = now + REMOTE_COMMAND_POLL_SECONDS
         if not self.serial_port or not self.serial_port.is_open:
             return False
 
+        ready = "1" if self.motion_armed and not self.job else "0"
         request = urllib.request.Request(
-            self.worker_url + "/bridge/command",
-            headers={"user-agent": "CircuitPrint-Bridge/0.3.0 (guarded print controls)"},
+            f"{self.worker_url}/bridge/command?ready={ready}&busy={int(self.job is not None)}",
+            headers=self.headers("CircuitPrint-Bridge/0.4.0"),
             method="GET",
         )
         try:
@@ -208,19 +336,27 @@ class PrinterBridge:
             return False
 
         command = payload.get("command")
-        if command not in REMOTE_COMMANDS:
-            return False
-
         try:
-            self.serial_port.write((command + "\n").encode("ascii"))
-            self.serial_port.flush()
+            if command == "STOP":
+                self.emergency_stop()
+                return True
+            if command == "MOTION":
+                self.start_job(payload)
+                return False
+            if command not in REMOTE_COMMANDS:
+                return False
+            if self.job:
+                self.finish_job("aborted", f"Print control {command} received.")
+            self.write_line(command)
+            self.paused = command == "M25"
+            self.homed_at = None
             self.pending_command = command
             self.pending_since = time.monotonic()
             self.update_state(lastQuery=command)
             self.add_log(f"Remote print-control command sent: {command}")
             return True
         except (serial.SerialException, OSError) as exc:
-            self.add_warning(f"Could not send remote print-control command {command}: {exc}")
+            self.add_warning(f"Could not send remote command {command}: {exc}")
             return False
 
     def choose_next_command(self) -> str:
@@ -243,6 +379,32 @@ class PrinterBridge:
 
         self.add_log(text)
         self.update_state(lastSerialResponseAt=utc_now())
+        lowered = text.lower()
+
+        if lowered == "start":
+            self.homed_at = None
+            self.paused = False
+            self.finish_job("failed", "Printer restarted.")
+
+        if "Cap:Z_PROBE:1" in text or re.search(r"\bM851\b.*\bZ", text):
+            self.probe_detected = True
+        if "Cap:EMERGENCY_PARSER:1" in text:
+            self.emergency_parser = True
+
+        if lowered.startswith("echo:busy"):
+            self.pending_since = time.monotonic()
+        if self.step:
+            if self.step.check == "not_printing" and "not sd printing" in lowered:
+                self.step_ok = True
+            if lowered.startswith(("error:", "!!")) or "unknown command" in lowered or "failed" in lowered:
+                self.finish_job("failed", text)
+
+        probe_match = PROBE_RE.search(text)
+        if probe_match:
+            x, y, z = (float(value) for value in probe_match.groups())
+            self.last_probe = {"x": x, "y": y, "z": z, "capturedAt": utc_now()}
+            if self.step and self.step.check == "probed":
+                self.step_ok = True
 
         if text.startswith("FIRMWARE_NAME:"):
             name = text.split("FIRMWARE_NAME:", 1)[1].strip()
@@ -293,8 +455,9 @@ class PrinterBridge:
             with self.lock:
                 self.state["endstops"][endstop_match.group(1)] = endstop_match.group(2).upper()
 
-        if re.search(r"\b[XYZE]:\s*[-+]?\d", text, re.IGNORECASE):
-            coordinates = {match.group(1).lower(): float(match.group(2)) for match in POSITION_RE.finditer(text)}
+        if not probe_match and re.search(r"\b[XYZE]:\s*[-+]?\d", text, re.IGNORECASE):
+            reported = text.split("Count", 1)[0]
+            coordinates = {match.group(1).lower(): float(match.group(2)) for match in POSITION_RE.finditer(reported)}
             if coordinates:
                 with self.lock:
                     self.state["position"].update(coordinates)
@@ -313,6 +476,8 @@ class PrinterBridge:
         if text.lower() == "ok" or text.lower().startswith("ok "):
             self.pending_command = None
             self.next_command_at = time.monotonic() + POLL_DELAY_SECONDS
+            if self.step:
+                self.complete_step()
         elif text.lower().startswith("error:"):
             self.pending_command = None
             self.next_command_at = time.monotonic() + POLL_DELAY_SECONDS
@@ -337,9 +502,13 @@ class PrinterBridge:
             "deviceDescription": self.description,
         })
         self.add_log(f"Serial connected: {self.port} ({self.description}) at {self.baud} baud.")
-        self.add_log("Monitoring plus guarded print controls enabled. Remote actions are limited to pause, resume, and cancel; no motion or heater commands are available.")
+        self.homed_at = None
+        mode = "armed" if self.motion_armed else "disabled"
+        self.add_log(f"Monitoring and print controls enabled. Remote motion is {mode}. Heater commands are never sent.")
 
     def close_serial(self) -> None:
+        self.finish_job("failed", "Serial connection closed.")
+        self.homed_at = None
         if self.serial_port:
             try:
                 self.serial_port.close()
@@ -366,14 +535,20 @@ class PrinterBridge:
                     self.parse_line(line)
 
                 now = time.monotonic()
-                if self.pending_command and now - self.pending_since > COMMAND_TIMEOUT_SECONDS:
+                if self.step and (now - self.pending_since > 15.0 or now > self.step_deadline):
+                    self.finish_job("failed", f"No completion for {self.step.command}.")
+                    self.pending_command = None
+                elif not self.step and self.pending_command and now - self.pending_since > COMMAND_TIMEOUT_SECONDS:
                     self.add_warning(f"No response to {self.pending_command} within {COMMAND_TIMEOUT_SECONDS:.0f}s.")
                     self.pending_command = None
                     self.next_command_at = now + 1.0
 
                 remote_sent = self.poll_remote_command()
-                if not remote_sent and not self.pending_command and now >= self.next_command_at:
-                    self.send_status_command(self.choose_next_command())
+                if not remote_sent and not self.pending_command:
+                    if self.job:
+                        self.send_next_step()
+                    elif now >= self.next_command_at:
+                        self.send_status_command(self.choose_next_command())
 
             except (serial.SerialException, OSError) as exc:
                 self.add_warning(f"Serial connection problem: {exc}")
@@ -394,7 +569,7 @@ class PrinterBridge:
                     data=body,
                     headers={
                         "content-type": "application/json",
-                        "user-agent": "CircuitPrint-Bridge/0.2.0 (read-only printer telemetry)",
+                        **self.headers("CircuitPrint-Bridge/0.4.0"),
                     },
                     method="POST",
                 )
@@ -453,14 +628,30 @@ def main() -> int:
     print("\nBefore continuing:")
     print("  - Close Pronterface and any other program using this COM port.")
     print("  - Keep the printer supervised while powered.")
-    print("  - Remote controls are limited to pause, resume, and cancel print jobs.")
-    print("  - No remote motion, homing, probing, or heater commands are accepted.")
+    print("  - Remote controls can pause, resume, and cancel print jobs.")
+    print("  - Heater commands and arbitrary G-code are never accepted.")
     confirm = input("\nOpen this serial connection? Type YES: ").strip()
     if confirm != "YES":
         print("Cancelled.")
         return 0
 
-    bridge = PrinterBridge(port, description, args.baud, worker_url)
+    token = os.getenv("BRIDGE_TOKEN", "").strip()
+    motion_armed = False
+    if os.getenv("ENABLE_MOTION", "").strip() == "1":
+        if not token:
+            print("Motion stays disabled: set BRIDGE_TOKEN in .env.", file=sys.stderr)
+        else:
+            print("\nRemote homing, probing, and movement can be armed for this session.")
+            print("Clear the bed and stay near the power switch.")
+            motion_armed = input("Type ARM to allow remote motion: ").strip() == "ARM"
+    defaults = Limits()
+    limits = Limits(
+        max_x=float(os.getenv("MAX_X", defaults.max_x)),
+        max_y=float(os.getenv("MAX_Y", defaults.max_y)),
+        max_z=float(os.getenv("MAX_Z", defaults.max_z)),
+    )
+
+    bridge = PrinterBridge(port, description, args.baud, worker_url, token, motion_armed, limits)
     signal.signal(signal.SIGINT, lambda *_: bridge.stop_event.set())
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: bridge.stop_event.set())

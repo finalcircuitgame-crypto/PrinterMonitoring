@@ -1,1 +1,2 @@
-# No Worker secrets are required for the current unauthenticated telemetry design.
+MCP_KEY=
+BRIDGE_TOKEN=

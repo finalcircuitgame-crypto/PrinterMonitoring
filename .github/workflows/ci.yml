@@ -33,4 +33,4 @@ jobs:
           python-version: "3.13"
 
       - name: Compile-check Windows bridge
-        run: python -m py_compile bridge/bridge.py
+        run: python -m py_compile bridge/bridge.py bridge/motion.py

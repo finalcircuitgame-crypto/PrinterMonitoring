@@ -1,9 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
-import { env as bindings } from "cloudflare:workers";
+import { DurableObject, env as bindings } from "cloudflare:workers";
+import { z } from "zod";
 
 interface Env {
-  APP_KV: KVNamespace;
+  PRINTER_HUB: DurableObjectNamespace<PrinterHub>;
+  MCP_KEY?: string;
+  BRIDGE_TOKEN?: string;
 }
 
 interface PrinterSnapshot {
@@ -39,9 +42,67 @@ interface PrinterSnapshot {
   logs?: string[];
   lastQuery?: string | null;
   warnings?: string[];
+  motion?: {
+    armed?: boolean;
+    homed?: boolean;
+    busy?: boolean;
+    probeDetected?: boolean;
+    emergencyParser?: boolean;
+    limits?: Record<string, number>;
+    lastJob?: Record<string, unknown> | null;
+    lastProbe?: Record<string, unknown> | null;
+  };
 }
 
-const SNAPSHOT_KEY = "printer:latest";
+interface Command {
+  command: "M25" | "M24" | "M524" | "MOTION" | "STOP";
+  id: string;
+  action?: string;
+  params?: Record<string, unknown>;
+  expiresAt: number;
+}
+
+const COMMAND_TTL_MS = 15_000;
+
+export class PrinterHub extends DurableObject {
+  async putSnapshot(snapshot: PrinterSnapshot): Promise<void> {
+    await this.ctx.storage.put("snapshot", snapshot);
+  }
+
+  async getSnapshot(): Promise<PrinterSnapshot | null> {
+    return (await this.ctx.storage.get<PrinterSnapshot>("snapshot")) ?? null;
+  }
+
+  async queue(command: Omit<Command, "id" | "expiresAt">): Promise<{ id: string } | null> {
+    const slot = command.command === "STOP" ? "stop" : "command";
+    const existing = await this.ctx.storage.get<Command>(slot);
+    if (slot === "command" && existing && existing.expiresAt > Date.now()) return null;
+    const id = crypto.randomUUID();
+    if (slot === "stop") await this.ctx.storage.delete("command");
+    await this.ctx.storage.put(slot, { ...command, id, expiresAt: Date.now() + COMMAND_TTL_MS });
+    return { id };
+  }
+
+  async take(motionReady: boolean, busy: boolean): Promise<Command | null> {
+    for (const slot of ["stop", "command"]) {
+      const command = await this.ctx.storage.get<Command>(slot);
+      if (!command) continue;
+      if (command.command === "MOTION" && !motionReady) {
+        if (busy) continue;
+        await this.ctx.storage.delete(slot);
+        continue;
+      }
+      await this.ctx.storage.delete(slot);
+      if (command.expiresAt > Date.now()) return command;
+    }
+    return null;
+  }
+}
+
+function hub(env: Env) {
+  return env.PRINTER_HUB.getByName("main");
+}
+
 const ONLINE_WINDOW_MS = 20_000;
 const runtimeEnv = bindings as unknown as Env;
 
@@ -56,7 +117,9 @@ function json(data: unknown, status = 200): Response {
 }
 
 async function readSnapshot(env: Env): Promise<PrinterSnapshot | null> {
-  return (await env.APP_KV.get(SNAPSHOT_KEY, "json")) as PrinterSnapshot | null;
+  const snapshot = (await hub(env).getSnapshot()) as PrinterSnapshot | null;
+  const age = snapshotAgeMs(snapshot);
+  return age !== null && age < 60_000 ? snapshot : null;
 }
 
 function snapshotAgeMs(snapshot: PrinterSnapshot | null): number | null {
@@ -90,10 +153,10 @@ function toolResult(value: Record<string, unknown>) {
   };
 }
 
-function createServer(): McpServer {
+function createServer(motionEnabled: boolean): McpServer {
   const server = new McpServer({
     name: "CircuitPrint Bridge",
-    version: "0.3.0",
+    version: "0.4.0",
   });
 
   const readOnly = {
@@ -243,7 +306,7 @@ function createServer(): McpServer {
       }
       return toolResult({
         passed: issues.length === 0,
-        physicalActionsEnabled: false,
+        physicalActionsEnabled: motionEnabled && Boolean(snapshot?.motion?.armed),
         ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
         issues,
         note: "This is a telemetry preflight only, not a hardware safety certification or authorization to move, home, probe, or heat.",
@@ -272,13 +335,10 @@ function createServer(): McpServer {
         if (!isOnline(snapshot)) {
           return toolResult({ accepted: false, error: "Printer bridge is offline; no command was queued." });
         }
-        const existing = await runtimeEnv.APP_KV.get("printer:command", "json") as
-          { id?: string; command?: string } | null;
-        if (existing) {
-          return toolResult({ accepted: false, error: "Another printer action is already waiting for the bridge.", pending: existing.command ?? "unknown" });
+        const queued = await hub(runtimeEnv).queue({ command });
+        if (!queued) {
+          return toolResult({ accepted: false, error: "Another printer action is already waiting for the bridge." });
         }
-        const action = { id: crypto.randomUUID(), command, queuedAt: new Date().toISOString() };
-        await runtimeEnv.APP_KV.put("printer:command", JSON.stringify(action), { expirationTtl: 30 });
         return toolResult({ accepted: true, command, message: "Action queued for the connected Windows bridge. Check printer_recent_logs for the printer response." });
       },
     );
@@ -300,24 +360,124 @@ function createServer(): McpServer {
     "M524",
   );
 
+  if (motionEnabled) registerMotionTools(server);
+
   return server;
 }
 
+function registerMotionTools(server: McpServer): void {
+  const physical = {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  };
+  const bedClear = z.literal(true).describe("Set only after the user confirmed in this conversation that the bed is clear.");
+
+  const queueMotion = async (action: string, params: Record<string, unknown>) => {
+    const snapshot = await readSnapshot(runtimeEnv);
+    if (!isOnline(snapshot)) return toolResult({ accepted: false, error: "Printer bridge is offline." });
+    if (!snapshot?.motion?.armed) return toolResult({ accepted: false, error: "Motion is not armed on the bridge." });
+    if (snapshot.motion.busy) return toolResult({ accepted: false, error: "A motion job is already running." });
+    const queued = await hub(runtimeEnv).queue({ command: "MOTION", action, params });
+    if (!queued) return toolResult({ accepted: false, error: "Another printer action is already waiting for the bridge." });
+    return toolResult({
+      accepted: true,
+      jobId: queued.id,
+      message: "Queued, not finished. Poll printer_motion_status until lastJob.id matches jobId before doing anything else.",
+    });
+  };
+
+  server.registerTool(
+    "printer_motion_status",
+    {
+      description: "Read whether remote motion is armed, homed, or busy, plus the limits, position, last job result, and last probe result. Call this before and after every motion tool.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
+      return toolResult({
+        online: isOnline(snapshot),
+        position: snapshot?.position ?? null,
+        motion: snapshot?.motion ?? null,
+      });
+    },
+  );
+
+  server.registerTool(
+    "printer_home",
+    {
+      description: "Home all axes with G28. Physically moves the printer. Ask the user to confirm the bed is clear first.",
+      inputSchema: z.object({ bedClear }),
+      annotations: physical,
+    },
+    async (params) => queueMotion("home", params),
+  );
+
+  server.registerTool(
+    "printer_move",
+    {
+      description: "Move the nozzle to absolute coordinates in mm. Requires homing. Each axis may change by at most 50 mm per call and Z cannot go below 5 mm. Never extrudes. Move Z up in its own call before travelling over anything.",
+      inputSchema: z.object({
+        x: z.number().min(0).optional(),
+        y: z.number().min(0).optional(),
+        z: z.number().min(5).optional(),
+      }),
+      annotations: physical,
+    },
+    async (params) => queueMotion("move", params),
+  );
+
+  server.registerTool(
+    "printer_probe_point",
+    {
+      description: "Probe the bed height at one point with G30. Requires homing and a bed probe. Ask the user to confirm the bed is clear first.",
+      inputSchema: z.object({ x: z.number(), y: z.number(), bedClear }),
+      annotations: physical,
+    },
+    async (params) => queueMotion("probe_point", params),
+  );
+
+  server.registerTool(
+    "printer_probe_mesh",
+    {
+      description: "Probe a new bed mesh with G29. Replaces the mesh in RAM and is not saved to EEPROM. Requires homing and a bed probe. Ask the user to confirm the bed is clear first.",
+      inputSchema: z.object({ bedClear }),
+      annotations: physical,
+    },
+    async (params) => queueMotion("probe_mesh", params),
+  );
+
+  server.registerTool(
+    "printer_stop",
+    {
+      description: "Stop a running remote motion job with M410 and drop queued steps. Does nothing to SD prints; use printer_cancel for those. Without Marlin EMERGENCY_PARSER the move already running finishes first. Not a substitute for the power switch.",
+      annotations: physical,
+    },
+    async () => {
+      await hub(runtimeEnv).queue({ command: "STOP" });
+      return toolResult({ accepted: true, message: "Stop queued. The printer must be homed again." });
+    },
+  );
+}
+
+
+function bridgeAuthorized(request: Request, env: Env): boolean {
+  return !env.BRIDGE_TOKEN || request.headers.get("authorization") === `Bearer ${env.BRIDGE_TOKEN}`;
+}
 
 async function handleBridgeCommand(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-  const command = await env.APP_KV.get("printer:command", "json") as
-    { id?: string; command?: string; queuedAt?: string } | null;
-  if (!command) return json({ command: null });
-  await env.APP_KV.delete("printer:command");
-  if (!["M25", "M24", "M524"].includes(command.command ?? "")) {
-    return json({ command: null, error: "Blocked unsupported command" }, 400);
-  }
-  return json(command);
+  if (!bridgeAuthorized(request, env)) return json({ error: "Unauthorized" }, 401);
+  const query = new URL(request.url).searchParams;
+  const motionReady = Boolean(env.BRIDGE_TOKEN) && query.get("ready") === "1";
+  const command = await hub(env).take(motionReady, query.get("busy") === "1");
+  return json(command ?? { command: null });
 }
 
 async function handleBridgeSnapshot(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (!bridgeAuthorized(request, env)) return json({ error: "Unauthorized" }, 401);
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
   if (declaredLength > 65_536) return json({ error: "Snapshot is too large" }, 413);
 
@@ -349,14 +509,12 @@ async function handleBridgeSnapshot(request: Request, env: Env): Promise<Respons
 
   const snapshot = parsed as PrinterSnapshot;
   snapshot.receivedAt = new Date().toISOString();
-  await env.APP_KV.put(SNAPSHOT_KEY, JSON.stringify(snapshot), {
-    expirationTtl: 60,
-  });
+  await hub(env).putSnapshot(snapshot);
 
   return json({ accepted: true, receivedAt: snapshot.receivedAt });
 }
 
-const mcpHandler = createMcpHandler(createServer);
+const mcpHandler = createMcpHandler(() => createServer(false));
 
 const appHandler: ExportedHandler<Env> = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -367,7 +525,7 @@ const appHandler: ExportedHandler<Env> = {
       const ageMs = snapshotAgeMs(snapshot);
       return json({
         service: "CircuitPrint Bridge",
-        version: "0.3.0",
+        version: "0.4.0",
         connected: isOnline(snapshot),
         lastSeen: snapshot?.receivedAt ?? null,
         ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
@@ -378,6 +536,10 @@ const appHandler: ExportedHandler<Env> = {
 
     if (url.pathname === "/mcp") {
       return mcpHandler(request, env, ctx);
+    }
+
+    if (env.MCP_KEY && env.BRIDGE_TOKEN && url.pathname === `/mcp/${env.MCP_KEY}`) {
+      return createMcpHandler(() => createServer(true), { route: url.pathname })(request, env, ctx);
     }
 
     if (url.pathname === "/bridge/command") {

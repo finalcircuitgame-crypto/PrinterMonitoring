@@ -6,6 +6,10 @@ workers_dev = true
 
 [vars]
 
-[[kv_namespaces]]
-binding = "APP_KV"
-id = "10c2ddb852a441ab8ac547e8a5278778"
+[[durable_objects.bindings]]
+name = "PRINTER_HUB"
+class_name = "PrinterHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PrinterHub"]
