@@ -2,6 +2,7 @@ import {
   AuthorizationError,
   OAuthProvider,
   insufficientScope,
+  authorizationErrorRedirect,
 } from "@cloudflare/workers-oauth-provider";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
@@ -378,11 +379,15 @@ async function handleGitHubCallback(request: Request, env: Env): Promise<Respons
 
   const query = new URL(request.url).searchParams;
   if (query.has("error")) {
-    return text("GitHub sign-in was cancelled or failed. You can close this page.", 400, resumed.headers);
+    resumed.headers.set("Location", authorizationErrorRedirect(resumed.request, "access_denied"));
+    return new Response(null, { status: 302, headers: resumed.headers });
   }
 
   const code = query.get("code");
-  if (!code) return text("GitHub did not return an authorization code.", 400, resumed.headers);
+  if (!code) {
+    resumed.headers.set("Location", authorizationErrorRedirect(resumed.request, "access_denied"));
+    return new Response(null, { status: 302, headers: resumed.headers });
+  }
 
   try {
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
@@ -402,7 +407,8 @@ async function handleGitHubCallback(request: Request, env: Env): Promise<Respons
     });
 
     if (!tokenResponse.ok) {
-      return text("GitHub rejected the sign-in request.", 502, resumed.headers);
+      resumed.headers.set("Location", authorizationErrorRedirect(resumed.request, "access_denied"));
+      return new Response(null, { status: 302, headers: resumed.headers });
     }
 
     const tokenData = (await tokenResponse.json()) as {
@@ -410,7 +416,8 @@ async function handleGitHubCallback(request: Request, env: Env): Promise<Respons
       error?: string;
     };
     if (!tokenData.access_token) {
-      return text("GitHub did not issue an access token.", 502, resumed.headers);
+      resumed.headers.set("Location", authorizationErrorRedirect(resumed.request, "access_denied"));
+      return new Response(null, { status: 302, headers: resumed.headers });
     }
 
     const userResponse = await fetch("https://api.github.com/user", {
@@ -424,7 +431,8 @@ async function handleGitHubCallback(request: Request, env: Env): Promise<Respons
     });
 
     if (!userResponse.ok) {
-      return text("Could not verify the GitHub account.", 502, resumed.headers);
+      resumed.headers.set("Location", authorizationErrorRedirect(resumed.request, "access_denied"));
+      return new Response(null, { status: 302, headers: resumed.headers });
     }
 
     const githubUser = (await userResponse.json()) as { id?: number; login?: string };
@@ -435,11 +443,8 @@ async function handleGitHubCallback(request: Request, env: Env): Promise<Respons
       !ownerLogin ||
       githubUser.login.toLowerCase() !== ownerLogin
     ) {
-      return text(
-        `Access denied. Sign in with the GitHub account configured as the printer owner (${escapeHtml(env.GITHUB_OWNER_LOGIN)}).`,
-        403,
-        resumed.headers,
-      );
+      resumed.headers.set("Location", authorizationErrorRedirect(resumed.request, "access_denied"));
+      return new Response(null, { status: 302, headers: resumed.headers });
     }
 
     const grantedScopes = resumed.request.scope.filter((scope: string) =>
@@ -457,7 +462,8 @@ async function handleGitHubCallback(request: Request, env: Env): Promise<Respons
     return new Response(null, { status: 302, headers: resumed.headers });
   } catch (error) {
     console.error("GitHub OAuth callback failed:", error instanceof Error ? error.message : "Unknown error");
-    return text("GitHub sign-in could not be completed. Return to ChatGPT and try again.", 502, resumed.headers);
+    resumed.headers.set("Location", authorizationErrorRedirect(resumed.request, "server_error"));
+    return new Response(null, { status: 302, headers: resumed.headers });
   }
 }
 
