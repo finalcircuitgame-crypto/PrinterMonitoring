@@ -361,7 +361,21 @@ class PrinterBridge:
                     response.read()
                 print("\rCloud heartbeat: OK                    ", end="", flush=True)
             except urllib.error.HTTPError as exc:
-                self.add_warning(f"Cloud rejected bridge snapshot (HTTP {exc.code}). Check BRIDGE_TOKEN.")
+                # Include the response body so Cloudflare Access/WAF errors can be
+                # distinguished from the Worker’s own 401 token rejection.
+                try:
+                    detail = exc.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    detail = ""
+                detail = re.sub(r"\\s+", " ", detail)[:500]
+                if exc.code == 401:
+                    hint = "The Worker rejected the Bearer token; compare the local .env token with the Cloudflare BRIDGE_TOKEN secret."
+                elif exc.code == 403:
+                    hint = "HTTP 403 is not the Worker’s expected token error (it returns 401); check the response detail for Cloudflare Access/WAF or another edge rule."
+                else:
+                    hint = "Check the Worker response detail below."
+                suffix = f" Response: {detail}" if detail else ""
+                self.add_warning(f"Cloud rejected bridge snapshot (HTTP {exc.code}). {hint}{suffix}")
             except Exception as exc:
                 self.add_warning(f"Cloud heartbeat failed: {exc}")
             self.stop_event.wait(HEARTBEAT_SECONDS)
