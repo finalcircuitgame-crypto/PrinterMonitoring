@@ -13,9 +13,5 @@ GITHUB_CLIENT_ID = "PASTE_GITHUB_OAUTH_CLIENT_ID"
 GITHUB_OWNER_LOGIN = "finalcircuitgame-crypto"
 
 [[kv_namespaces]]
-binding = "PRINTER_STATUS"
-id = "REPLACE_WITH_PRINTER_STATUS_KV_NAMESPACE_ID"
-
-[[kv_namespaces]]
 binding = "OAUTH_KV"
 id = "REPLACE_WITH_OAUTH_KV_NAMESPACE_ID"
