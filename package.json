@@ -1,9 +1,9 @@
 {
   "name": "circuitprint-bridge",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Read-only Cloudflare MCP monitor and Windows USB serial bridge for Marlin printers",
+  "description": "Cloudflare MCP server and Windows USB serial bridge for Marlin printer monitoring and guarded print controls",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
