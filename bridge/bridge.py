@@ -145,12 +145,16 @@ class PrinterBridge:
         if not clean:
             return
         timestamped = f"[{datetime.now().astimezone().strftime('%H:%M:%S')}] {clean}"
-        self.logs.append(timestamped)
+        with self.lock:
+            self.logs.append(timestamped)
+            self.state["logs"] = list(self.logs)
         print(clean)
 
     def add_warning(self, message: str) -> None:
         stamp = f"[{datetime.now().astimezone().strftime('%H:%M:%S')}] {message}"
-        self.warnings.append(stamp)
+        with self.lock:
+            self.warnings.append(stamp)
+            self.state["warnings"] = list(self.warnings)
         print(f"WARNING: {message}", file=sys.stderr)
 
     def update_state(self, **values: Any) -> None:
@@ -162,9 +166,9 @@ class PrinterBridge:
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             copied = json.loads(json.dumps(self.state))
-        copied["logs"] = list(self.logs)
-        copied["warnings"] = list(self.warnings)
-        copied["connection"]["connected"] = self.serial_port is not None and self.serial_port.is_open
+            copied["logs"] = list(self.logs)
+            copied["warnings"] = list(self.warnings)
+            copied["connection"]["connected"] = self.serial_port is not None and self.serial_port.is_open
         return copied
 
     def send_status_command(self, command: str) -> None:
