@@ -1,4 +1,1 @@
-# Copy this file to .dev.vars for local Wrangler development.
-# Use throwaway local values. Never commit this file.
-BRIDGE_TOKEN=replace-with-a-long-random-bridge-token
-GITHUB_CLIENT_SECRET=replace-with-your-github-oauth-client-secret
+# No Worker secrets are required for the current unauthenticated telemetry design.
