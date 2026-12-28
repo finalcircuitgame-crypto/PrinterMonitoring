@@ -93,7 +93,7 @@ function toolResult(value: Record<string, unknown>) {
 function createServer(): McpServer {
   const server = new McpServer({
     name: "CircuitPrint Bridge",
-    version: "0.2.0",
+    version: "0.3.0",
   });
 
   const readOnly = {
@@ -316,7 +316,7 @@ const appHandler: ExportedHandler<Env> = {
       const ageMs = snapshotAgeMs(snapshot);
       return json({
         service: "CircuitPrint Bridge",
-        version: "0.2.0",
+        version: "0.3.0",
         connected: isOnline(snapshot),
         lastSeen: snapshot?.receivedAt ?? null,
         ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
