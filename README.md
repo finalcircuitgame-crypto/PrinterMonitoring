@@ -9,7 +9,7 @@ A Cloudflare Worker MCP server and Windows USB serial bridge for monitoring a Ma
 - The Windows bridge owns the USB serial connection and sends status snapshots to Cloudflare over HTTPS.
 - No inbound connection to the PC or router port forwarding is needed.
 
-Bridge endpoints require `BRIDGE_TOKEN` when that Worker secret is set. Without it they are unauthenticated and remote motion stays off. The telemetry endpoint validates the request method, JSON, schema version, payload size, and basic connection status. Anyone who discovers the endpoint could still submit fabricated telemetry, so this is suitable for a personal monitoring project—not a security boundary or safety controller.
+The MCP and bridge endpoints are unauthenticated. The telemetry endpoint validates the request method, JSON, schema version, payload size, and basic connection status. Anyone who discovers the endpoint could still submit fabricated telemetry, so this is suitable for a personal monitoring project—not a security boundary or safety controller.
 
 ## Requirements
 
@@ -51,10 +51,10 @@ Only one program can own a serial COM port at a time. Close Pronterface, Cura se
 
 ## Remote motion
 
-1. Generate two long random strings, then run `npx wrangler secret put MCP_KEY` and `npx wrangler secret put BRIDGE_TOKEN`.
-2. In `.env`, set the same `BRIDGE_TOKEN`, set `ENABLE_MOTION=1`, and check `MAX_X`, `MAX_Y`, `MAX_Z`.
-3. Restart the bridge and type `ARM` when asked.
-4. Point your MCP client at `https://YOUR-WORKER.workers.dev/mcp/YOUR_MCP_KEY`. Treat that URL as a password. Plain `/mcp` has no motion tools.
+1. In `.env`, set `ENABLE_MOTION=1` and check `MAX_X`, `MAX_Y`, `MAX_Z`.
+2. Restart the bridge and type `ARM` when asked.
+
+There is no authentication. Anyone who knows the Worker URL can use every tool, including motion while the bridge is armed.
 
 Motion tools: `printer_motion_status`, `printer_home`, `printer_move`, `printer_probe_point`, `printer_probe_mesh`, `printer_stop`.
 

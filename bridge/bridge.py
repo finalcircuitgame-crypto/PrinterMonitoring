@@ -110,7 +110,6 @@ class PrinterBridge:
         description: str,
         baud: int,
         worker_url: str,
-        token: str = "",
         motion_armed: bool = False,
         limits: Limits | None = None,
     ):
@@ -129,7 +128,6 @@ class PrinterBridge:
         self.last_m503_at = 0.0
         self.next_remote_poll_at = 0.0
         self.mesh_rows: list[list[float]] = []
-        self.token = token
         self.motion_armed = motion_armed
         self.limits = limits or Limits()
         self.job: dict[str, Any] | None = None
@@ -221,12 +219,6 @@ class PrinterBridge:
         self.update_state(lastQuery=command)
         print(f"\n> {command}")
 
-
-    def headers(self, agent: str) -> dict[str, str]:
-        headers = {"user-agent": agent}
-        if self.token:
-            headers["authorization"] = f"Bearer {self.token}"
-        return headers
 
     def is_homed(self) -> bool:
         return self.homed_at is not None and time.monotonic() - self.homed_at < HOMED_TTL_SECONDS
@@ -325,7 +317,7 @@ class PrinterBridge:
         ready = "1" if self.motion_armed and not self.job else "0"
         request = urllib.request.Request(
             f"{self.worker_url}/bridge/command?ready={ready}&busy={int(self.job is not None)}",
-            headers=self.headers("CircuitPrint-Bridge/0.4.0"),
+            headers={"user-agent": "CircuitPrint-Bridge/0.4.0"},
             method="GET",
         )
         try:
@@ -569,7 +561,7 @@ class PrinterBridge:
                     data=body,
                     headers={
                         "content-type": "application/json",
-                        **self.headers("CircuitPrint-Bridge/0.4.0"),
+                        "user-agent": "CircuitPrint-Bridge/0.4.0",
                     },
                     method="POST",
                 )
@@ -635,15 +627,11 @@ def main() -> int:
         print("Cancelled.")
         return 0
 
-    token = os.getenv("BRIDGE_TOKEN", "").strip()
     motion_armed = False
     if os.getenv("ENABLE_MOTION", "").strip() == "1":
-        if not token:
-            print("Motion stays disabled: set BRIDGE_TOKEN in .env.", file=sys.stderr)
-        else:
-            print("\nRemote homing, probing, and movement can be armed for this session.")
-            print("Clear the bed and stay near the power switch.")
-            motion_armed = input("Type ARM to allow remote motion: ").strip() == "ARM"
+        print("\nRemote homing, probing, and movement can be armed for this session.")
+        print("Clear the bed and stay near the power switch.")
+        motion_armed = input("Type ARM to allow remote motion: ").strip() == "ARM"
     defaults = Limits()
     limits = Limits(
         max_x=float(os.getenv("MAX_X", defaults.max_x)),
@@ -651,7 +639,7 @@ def main() -> int:
         max_z=float(os.getenv("MAX_Z", defaults.max_z)),
     )
 
-    bridge = PrinterBridge(port, description, args.baud, worker_url, token, motion_armed, limits)
+    bridge = PrinterBridge(port, description, args.baud, worker_url, motion_armed, limits)
     signal.signal(signal.SIGINT, lambda *_: bridge.stop_event.set())
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: bridge.stop_event.set())

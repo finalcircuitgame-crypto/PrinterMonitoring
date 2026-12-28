@@ -5,8 +5,6 @@ import { z } from "zod";
 
 interface Env {
   PRINTER_HUB: DurableObjectNamespace<PrinterHub>;
-  MCP_KEY?: string;
-  BRIDGE_TOKEN?: string;
 }
 
 interface PrinterSnapshot {
@@ -153,7 +151,7 @@ function toolResult(value: Record<string, unknown>) {
   };
 }
 
-function createServer(motionEnabled: boolean): McpServer {
+function createServer(): McpServer {
   const server = new McpServer({
     name: "CircuitPrint Bridge",
     version: "0.4.0",
@@ -306,7 +304,7 @@ function createServer(motionEnabled: boolean): McpServer {
       }
       return toolResult({
         passed: issues.length === 0,
-        physicalActionsEnabled: motionEnabled && Boolean(snapshot?.motion?.armed),
+        physicalActionsEnabled: Boolean(snapshot?.motion?.armed),
         ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
         issues,
         note: "This is a telemetry preflight only, not a hardware safety certification or authorization to move, home, probe, or heat.",
@@ -360,7 +358,7 @@ function createServer(motionEnabled: boolean): McpServer {
     "M524",
   );
 
-  if (motionEnabled) registerMotionTools(server);
+  registerMotionTools(server);
 
   return server;
 }
@@ -462,22 +460,16 @@ function registerMotionTools(server: McpServer): void {
 }
 
 
-function bridgeAuthorized(request: Request, env: Env): boolean {
-  return !env.BRIDGE_TOKEN || request.headers.get("authorization") === `Bearer ${env.BRIDGE_TOKEN}`;
-}
-
 async function handleBridgeCommand(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-  if (!bridgeAuthorized(request, env)) return json({ error: "Unauthorized" }, 401);
   const query = new URL(request.url).searchParams;
-  const motionReady = Boolean(env.BRIDGE_TOKEN) && query.get("ready") === "1";
+  const motionReady = query.get("ready") === "1";
   const command = await hub(env).take(motionReady, query.get("busy") === "1");
   return json(command ?? { command: null });
 }
 
 async function handleBridgeSnapshot(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (!bridgeAuthorized(request, env)) return json({ error: "Unauthorized" }, 401);
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
   if (declaredLength > 65_536) return json({ error: "Snapshot is too large" }, 413);
 
@@ -514,7 +506,7 @@ async function handleBridgeSnapshot(request: Request, env: Env): Promise<Respons
   return json({ accepted: true, receivedAt: snapshot.receivedAt });
 }
 
-const mcpHandler = createMcpHandler(() => createServer(false));
+const mcpHandler = createMcpHandler(createServer);
 
 const appHandler: ExportedHandler<Env> = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -536,10 +528,6 @@ const appHandler: ExportedHandler<Env> = {
 
     if (url.pathname === "/mcp") {
       return mcpHandler(request, env, ctx);
-    }
-
-    if (env.MCP_KEY && env.BRIDGE_TOKEN && url.pathname === `/mcp/${env.MCP_KEY}`) {
-      return createMcpHandler(() => createServer(true), { route: url.pathname })(request, env, ctx);
     }
 
     if (url.pathname === "/bridge/command") {
