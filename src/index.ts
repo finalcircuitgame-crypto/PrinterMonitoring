@@ -10,7 +10,6 @@ import { env as bindings } from "cloudflare:workers";
 
 interface Env {
   OAUTH_KV: KVNamespace;
-  PRINTER_STATUS: KVNamespace;
   BRIDGE_TOKEN: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
@@ -56,7 +55,7 @@ interface PrinterSnapshot {
   warnings?: string[];
 }
 
-const SNAPSHOT_KEY = "latest";
+const SNAPSHOT_KEY = "printer:latest";
 const ONLINE_WINDOW_MS = 20_000;
 const SUPPORTED_SCOPES = ["mcp:read", "offline_access"];
 const runtimeEnv = bindings as unknown as Env;
@@ -101,7 +100,7 @@ function escapeHtml(value: unknown): string {
 }
 
 async function readSnapshot(env: Env): Promise<PrinterSnapshot | null> {
-  return (await env.PRINTER_STATUS.get(SNAPSHOT_KEY, "json")) as PrinterSnapshot | null;
+  return (await env.OAUTH_KV.get(SNAPSHOT_KEY, "json")) as PrinterSnapshot | null;
 }
 
 function snapshotAgeMs(snapshot: PrinterSnapshot | null): number | null {
@@ -516,7 +515,7 @@ async function handleBridgeSnapshot(request: Request, env: Env): Promise<Respons
 
   const snapshot = parsed as PrinterSnapshot;
   snapshot.receivedAt = new Date().toISOString();
-  await env.PRINTER_STATUS.put(SNAPSHOT_KEY, JSON.stringify(snapshot), {
+  await env.OAUTH_KV.put(SNAPSHOT_KEY, JSON.stringify(snapshot), {
     expirationTtl: 60,
   });
 
