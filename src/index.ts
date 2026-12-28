@@ -200,6 +200,57 @@ function createServer(): McpServer {
   );
 
 
+  server.registerTool(
+    "printer_preflight",
+    {
+      description:
+        "Run a read-only printer preflight using the latest telemetry. Reports stale data, disconnected serial, missing position/endstop data, triggered endstops, implausible bed mesh values, and temperature sensor gaps. It never moves, homes, probes, or heats the printer.",
+      annotations: readOnly,
+    },
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
+      const ageMs = snapshotAgeMs(snapshot);
+      const issues: string[] = [];
+      if (!snapshot || !isOnline(snapshot)) issues.push("Printer bridge is offline or telemetry is stale.");
+      if (!snapshot?.position || !["x", "y", "z"].every((axis) =>
+        Number.isFinite(snapshot.position?.[axis as "x" | "y" | "z"]))) {
+        issues.push("Position telemetry is incomplete.");
+      }
+      const endstops = snapshot?.endstops ?? {};
+      if (!Object.keys(endstops).length) issues.push("No endstop telemetry is available.");
+      for (const [name, state] of Object.entries(endstops)) {
+        if (String(state).toUpperCase() === "TRIGGERED") {
+          issues.push(`Endstop ${name} reports TRIGGERED; physical state needs inspection.`);
+        }
+      }
+      const mesh = snapshot?.bedMesh?.rows;
+      if (!mesh?.length || !mesh.some((row) => row.length > 0)) {
+        issues.push("No usable bed mesh is available.");
+      } else {
+        const values = mesh.flat();
+        if (values.some((value) => !Number.isFinite(value)) ||
+            values.some((value) => Math.abs(value) > 2.5)) {
+          issues.push("Bed mesh contains missing or implausible values; do not trust leveling data.");
+        }
+      }
+      for (const [label, reading] of [
+        ["hotend", snapshot?.temperatures?.hotend],
+        ["bed", snapshot?.temperatures?.bed],
+      ] as const) {
+        if (!Number.isFinite(reading?.current) || !Number.isFinite(reading?.target)) {
+          issues.push(`${label} temperature telemetry is incomplete.`);
+        }
+      }
+      return toolResult({
+        passed: issues.length === 0,
+        physicalActionsEnabled: false,
+        ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
+        issues,
+        note: "This is a telemetry preflight only, not a hardware safety certification or authorization to move, home, probe, or heat.",
+      });
+    },
+  );
+
   const registerPrintControl = (
     name: string,
     description: string,
