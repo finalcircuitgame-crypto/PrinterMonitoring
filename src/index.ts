@@ -456,7 +456,7 @@ function registerMotionTools(server: McpServer): void {
     },
     async () => {
       await hub(runtimeEnv).queue({ command: "STOP" });
-      return toolResult({ accepted: true, message: "Stop queued. The printer must be homed again." });
+      return toolResult({ accepted: true, message: "Stop queued. If a motion job was running, the printer must be homed again." });
     },
   );
 }
