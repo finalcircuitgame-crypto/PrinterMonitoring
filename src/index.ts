@@ -115,7 +115,7 @@ function isOnline(snapshot: PrinterSnapshot | null): boolean {
   return Boolean(snapshot?.connection?.connected && age !== null && age < ONLINE_WINDOW_MS);
 }
 
-function toolResult(value: unknown) {
+function toolResult(value: Record<string, unknown>) {
   return {
     structuredContent: value,
     content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
@@ -558,8 +558,8 @@ const provider = new OAuthProvider<Env>({
   requiredScopes: ["mcp:read"],
   clientIdMetadataDocumentEnabled: true,
   resourceMetadata: {
-    resource: bindings.MCP_RESOURCE,
-    authorization_servers: [bindings.ISSUER],
+    resource: runtimeEnv.MCP_RESOURCE,
+    authorization_servers: [runtimeEnv.ISSUER],
     resource_name: "CircuitPrint Bridge",
   },
 });
