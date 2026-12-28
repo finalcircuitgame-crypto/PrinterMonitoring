@@ -8,7 +8,7 @@ workers_dev = true
 ISSUER = "https://printermonitoring.finalcircuit-game.workers.dev"
 MCP_RESOURCE = "https://printermonitoring.finalcircuit-game.workers.dev/mcp"
 GITHUB_REDIRECT_URI = "https://printermonitoring.finalcircuit-game.workers.dev/callback"
-GITHUB_CLIENT_ID = "PASTE_GITHUB_OAUTH_CLIENT_ID"
+GITHUB_CLIENT_ID = "Ov23liCoYI4jXPwwNDNr"
 GITHUB_OWNER_LOGIN = "finalcircuitgame-crypto"
 
 [[kv_namespaces]]
