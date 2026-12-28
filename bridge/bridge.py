@@ -138,7 +138,7 @@ class PrinterBridge:
         self.step_deadline = 0.0
         self.homed_at: float | None = None
         self.paused = False
-        self.probe_detected = False
+        self.probe_detected = os.getenv("HAS_PROBE", "").strip() == "1"
         self.emergency_parser = False
         self.last_job: dict[str, Any] | None = None
         self.last_probe: dict[str, Any] | None = None

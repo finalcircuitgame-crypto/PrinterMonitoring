@@ -60,7 +60,7 @@ Motion tools: `printer_motion_status`, `printer_home`, `printer_move`, `printer_
 
 Bridge-enforced safeguards: no SD print running, hotend target 0, not paused, with a probe, the pin is deployed and Z must read open before homing, homed within 9 minutes, coordinates inside limits, at most 50 mm per axis per move, Z never below 5 mm on moves, fixed feedrates, no extrusion. Any error, timeout, stop, print control, or printer restart clears the homed state.
 
-Probing needs a probe such as a BLTouch or CR Touch. A stock Ender 3 has none. `printer_stop` only interrupts a move in progress if the firmware has `EMERGENCY_PARSER`; check `emergencyParser` in the motion status. Homing over an object on the bed can crash the nozzle into it, so check the bed yourself.
+Probing needs a probe such as a BLTouch or CR Touch. If the firmware does not report it, set `HAS_PROBE=1` in `.env`. A stock Ender 3 has none. `printer_stop` only interrupts a move in progress if the firmware has `EMERGENCY_PARSER`; check `emergencyParser` in the motion status. Homing over an object on the bed can crash the nozzle into it, so check the bed yourself.
 
 ## MCP tools
 
