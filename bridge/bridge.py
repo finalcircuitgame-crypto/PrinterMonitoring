@@ -497,7 +497,10 @@ class PrinterBridge:
                 with self.lock:
                     self.state["position"].update(coordinates)
 
-        setting_match = re.match(r"^\s*((?:M\d+|G29\s+W)\b.*)$", text)
+        # M503 responses prefix each setting with "echo:"; strip it before
+        # matching so firmware settings such as M851 Z offset are captured.
+        setting_text = re.sub(r"^echo:\s*", "", text, flags=re.IGNORECASE).strip()
+        setting_match = re.match(r"^((?:M\d+|G29\s+W)\b.*)$", setting_text)
         if setting_match:
             setting = setting_match.group(1).strip()
             with self.lock:

@@ -70,6 +70,7 @@ Probing needs a probe such as a BLTouch or CR Touch. If the firmware does not re
 - `printer_firmware_settings` — read-only firmware settings reported by `M503`.
 - `printer_recent_logs` — latest serial output and warnings.
 - `printer_preflight` — read-only telemetry checks for stale data, endstop anomalies, bed mesh quality, position, and temperature readings.
+- `printer_adhesion_diagnostics` — read-only first-layer adhesion analysis: bed mesh spread and tilt, leveling state, Z offset when reported, temperatures, and suggested checks.
 - `printer_pause` — pause an active print.
 - `printer_resume` — resume a paused print.
 - `printer_cancel` — cancel an active print (destructive).

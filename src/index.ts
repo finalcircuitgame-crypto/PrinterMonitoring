@@ -191,6 +191,65 @@ function preflightIssues(snapshot: PrinterSnapshot | null, action?: string): str
   return issues;
 }
 
+interface AdhesionMeshStats {
+  rows: number;
+  columns: number;
+  min: number;
+  max: number;
+  range: number;
+  firstLastRowDelta: number | null;
+  firstLastColumnDelta: number | null;
+}
+
+function roundMm(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function analyzeBedMesh(mesh: number[][] | undefined): AdhesionMeshStats | null {
+  if (!Array.isArray(mesh) || !mesh.length) return null;
+  const rows = mesh
+    .filter((row) => Array.isArray(row))
+    .map((row) => row.filter((value) => typeof value === "number" && Number.isFinite(value)));
+  const values = rows.flat();
+  if (!values.length) return null;
+  const rowMeans = rows
+    .filter((row) => row.length)
+    .map((row) => row.reduce((sum, value) => sum + value, 0) / row.length);
+  const columnCount = Math.max(...rows.map((row) => row.length));
+  const columnMeans: number[] = [];
+  for (let column = 0; column < columnCount; column++) {
+    const cells = rows
+      .map((row) => row[column])
+      .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    if (cells.length) {
+      columnMeans.push(cells.reduce((sum, value) => sum + value, 0) / cells.length);
+    }
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  return {
+    rows: rows.length,
+    columns: columnCount,
+    min: roundMm(min),
+    max: roundMm(max),
+    range: roundMm(max - min),
+    firstLastRowDelta: rowMeans.length >= 2 ? roundMm(rowMeans[rowMeans.length - 1] - rowMeans[0]) : null,
+    firstLastColumnDelta: columnMeans.length >= 2 ? roundMm(columnMeans[columnMeans.length - 1] - columnMeans[0]) : null,
+  };
+}
+
+function extractZOffsetMm(snapshot: PrinterSnapshot | null): number | null {
+  const matches = [
+    ...Object.values(snapshot?.firmware?.settings ?? {}).map(String),
+    ...(snapshot?.logs ?? []),
+  ];
+  for (const line of matches) {
+    const match = line.match(/\bM851\s+Z\s*([-+]?\d+(?:\.\d+)?)/i);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
+
 function createServer(): McpServer {
   const server = new McpServer({
     name: "CircuitPrint Bridge",
@@ -319,6 +378,118 @@ function createServer(): McpServer {
         ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
         issues,
         note: "This is a telemetry preflight only, not a hardware safety certification or authorization to move, home, probe, or heat.",
+      });
+    },
+  );
+
+  server.registerTool(
+    "printer_adhesion_diagnostics",
+    {
+      description:
+        "Read-only first-layer adhesion diagnostics from the latest telemetry: bed mesh spread and tilt, leveling-enabled state, Z probe offset when reported, bed and hotend temperatures, and preflight issues, with suggested checks. It never moves, homes, probes, heats, or writes EEPROM.",
+      annotations: readOnly,
+    },
+    async () => {
+      const snapshot = await readSnapshot(runtimeEnv);
+      const ageMs = snapshotAgeMs(snapshot);
+      const levelingEnabled =
+        snapshot?.levelingEnabled ?? snapshot?.bedMesh?.levelingEnabled ?? null;
+      const meshStats = analyzeBedMesh(snapshot?.bedMesh?.rows);
+      const zOffsetMm = extractZOffsetMm(snapshot);
+      const hotend = snapshot?.temperatures?.hotend;
+      const bed = snapshot?.temperatures?.bed;
+      const findings: Array<{
+        severity: "critical" | "warning" | "info";
+        code: string;
+        message: string;
+        suggestion?: string;
+      }> = [];
+
+      for (const issue of preflightIssues(snapshot)) {
+        findings.push({ severity: "critical", code: "preflight", message: issue });
+      }
+
+      if (snapshot?.bedMesh && levelingEnabled === false) {
+        findings.push({
+          severity: "critical",
+          code: "leveling_disabled",
+          message: "A bed mesh is present but bed leveling is OFF (M420 S0).",
+          suggestion: "Enable leveling (M420 S1) or run a fresh mesh probe (G29) before printing.",
+        });
+      }
+      if (meshStats) {
+        if (meshStats.range > 0.5) {
+          findings.push({
+            severity: "warning",
+            code: "bed_mesh_spread",
+            message: `Bed mesh spans ${meshStats.range.toFixed(2)} mm (${meshStats.min.toFixed(2)} to ${meshStats.max.toFixed(2)} mm), which is too much for a reliable first layer.`,
+            suggestion: "Tram the bed mechanically with its leveling screws until the mesh range is under about 0.3 mm, then re-probe.",
+          });
+        } else if (meshStats.range > 0.3) {
+          findings.push({
+            severity: "warning",
+            code: "bed_mesh_spread",
+            message: `Bed mesh spans ${meshStats.range.toFixed(2)} mm (${meshStats.min.toFixed(2)} to ${meshStats.max.toFixed(2)} mm).`,
+            suggestion: "Level the bed mechanically and re-probe to improve first-layer consistency.",
+          });
+        }
+        if (meshStats.firstLastRowDelta !== null && Math.abs(meshStats.firstLastRowDelta) > 0.5) {
+          findings.push({
+            severity: "warning",
+            code: "bed_mesh_tilt_y",
+            message: `Bed tilts ${Math.abs(meshStats.firstLastRowDelta).toFixed(2)} mm from the first mesh row to the last (front-to-back).`,
+            suggestion: "Adjust the front/back bed leveling screws, then re-probe.",
+          });
+        }
+        if (meshStats.firstLastColumnDelta !== null && Math.abs(meshStats.firstLastColumnDelta) > 0.5) {
+          findings.push({
+            severity: "warning",
+            code: "bed_mesh_tilt_x",
+            message: `Bed tilts ${Math.abs(meshStats.firstLastColumnDelta).toFixed(2)} mm from the first mesh column to the last (left-to-right).`,
+            suggestion: "Adjust the left/right bed leveling screws, then re-probe.",
+          });
+        }
+      }
+      if (zOffsetMm !== null && Math.abs(zOffsetMm) > 5) {
+        findings.push({
+          severity: "warning",
+          code: "z_offset_implausible",
+          message: `Reported Z probe offset M851 Z${zOffsetMm} looks implausible.`,
+          suggestion: "Verify the probe trigger height and Z offset before printing.",
+        });
+      }
+      if (typeof bed?.target === "number" && bed.target === 0) {
+        findings.push({
+          severity: "info",
+          code: "bed_heater_off",
+          message: "Bed heater target is 0°C in the latest snapshot, so current data cannot confirm what bed temperature the failed print used.",
+          suggestion: "Confirm the slicer heats the bed: PLA typically 55-65°C, PETG typically 75-85°C (follow the filament maker's range).",
+        });
+      }
+      if (typeof hotend?.target === "number" && hotend.target === 0) {
+        findings.push({
+          severity: "info",
+          code: "hotend_heater_off",
+          message: "Hotend target is 0°C in the latest snapshot; print-time temperatures are not captured.",
+        });
+      }
+      findings.push({
+        severity: "info",
+        code: "not_in_telemetry",
+        message: "Telemetry cannot inspect filament type, bed surface cleanliness, first-layer speed/height, part cooling, or flow settings.",
+        suggestion: "Check those in the slicer and clean the build plate (warm water and dish soap or IPA) if mechanical checks pass.",
+      });
+
+      return toolResult({
+        online: isOnline(snapshot),
+        ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
+        levelingEnabled,
+        bedMesh: snapshot?.bedMesh ?? null,
+        meshStats,
+        zOffsetMm,
+        temperatures: { hotend: hotend ?? null, bed: bed ?? null },
+        findings,
+        note: "Read-only telemetry analysis, not a hardware safety certification or print authorization.",
       });
     },
   );
