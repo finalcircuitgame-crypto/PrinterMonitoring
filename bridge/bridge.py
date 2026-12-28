@@ -371,7 +371,8 @@ class PrinterBridge:
                     self.pending_command = None
                     self.next_command_at = now + 1.0
 
-                if not self.pending_command and now >= self.next_command_at:
+                remote_sent = self.poll_remote_command()
+                if not remote_sent and not self.pending_command and now >= self.next_command_at:
                     self.send_status_command(self.choose_next_command())
 
             except (serial.SerialException, OSError) as exc:
