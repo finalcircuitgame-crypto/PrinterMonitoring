@@ -57,6 +57,8 @@ npx wrangler secret put MCP_ACCESS_TOKEN
 
 Paste the appropriate generated value when each command prompts you.
 
+For local development, copy `.dev.vars.example` to `.dev.vars` and replace both placeholder values. Keep `.dev.vars` untracked; it is already ignored by Git.
+
 Run locally:
 
 ```powershell
@@ -85,7 +87,7 @@ Install the Python requirements:
 .\scripts\setup.ps1
 ```
 
-Copy `bridge/.env.example` to `.env` in the repository root and fill in:
+Copy `.env.example` to `.env` in the repository root and fill in:
 
 - `WORKER_URL`: your deployed Worker URL, without `/mcp`.
 - `BRIDGE_TOKEN`: the first Cloudflare secret.
@@ -121,7 +123,7 @@ https://printer-monitoring.<your-subdomain>.workers.dev/mcp
 
 The MCP endpoint requires an `Authorization: Bearer <MCP_ACCESS_TOKEN>` header. Use a Streamable HTTP MCP client that supports custom bearer headers, such as MCP Inspector.
 
-The initial implementation uses a bearer token for private testing. A production ChatGPT connection should use OAuth 2.1 authorization discovery; that is intentionally a separate hardening step rather than pretending a static bearer token is a complete ChatGPT OAuth integration.
+The initial implementation uses a bearer token for private testing with clients that let you set custom authorization headers (for example, MCP Inspector). **This bearer-token mode is not directly compatible with ChatGPT custom MCP authentication:** ChatGPT does not accept customer-provided API keys and expects an OAuth 2.1 authorization-code + PKCE flow. A Workers OAuth Provider integration is a required follow-up before connecting this server to ChatGPT.
 
 ## MCP tools
 
