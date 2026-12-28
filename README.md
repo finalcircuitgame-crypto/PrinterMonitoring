@@ -7,7 +7,7 @@ The first release is deliberately **read-only**. The Windows bridge has a hard-c
 ## Architecture
 
 - **Cloudflare Worker** hosts the Streamable HTTP MCP endpoint at `/mcp` and the OAuth 2.1 authorization server.
-- **Cloudflare KV** stores the latest printer snapshot and OAuth tokens/clients/grants.
+- **One Cloudflare KV namespace (`OAUTH_KV`)** stores OAuth tokens/clients/grants and the latest printer snapshot under the `printer:` key prefix. No second namespace or traditional database is needed.
 - **Windows bridge** owns the USB serial connection and posts read-only telemetry to `/bridge/snapshot`.
 - **GitHub OAuth** signs in the configured printer owner and validates the account before issuing a read-only token to ChatGPT.
 
@@ -54,11 +54,10 @@ From the repository folder:
 ```powershell
 npm install
 npx wrangler login
-npx wrangler kv namespace create PRINTER_STATUS
 npx wrangler kv namespace create OAUTH_KV
 ```
 
-Copy the two namespace IDs returned by Wrangler into the matching bindings in `wrangler.toml`.
+Copy the namespace ID returned by Wrangler into the `OAUTH_KV` binding in `wrangler.toml`.
 
 Replace every `YOUR-SUBDOMAIN` placeholder in `wrangler.toml` with your actual Cloudflare Workers subdomain. Keep these URLs consistent:
 
@@ -83,6 +82,8 @@ Check types and deploy:
 npm run typecheck
 npm run deploy
 ```
+
+The same `OAUTH_KV` namespace stores OAuth records and printer telemetry. Printer snapshots use the `printer:latest` key; OAuth records use the library's own key prefixes. The two data types do not overwrite each other.
 
 The Worker URL will look like:
 
